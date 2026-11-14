@@ -85,13 +85,23 @@ interface RequestCookies {
   get(name: string): CookieItem | undefined;
   has(name: string): boolean;
   all(): Record<string, string>;
+  set(name: string, value: string, options?: CookieSetOptions): void;
+  delete(name: string, options?: { path?: string; domain?: string }): void;
+  clear(): void;
+  readonly setCookies: string[];
+  applyToResponse(res: ServerResponse): void;
 }
 
 // Usage examples
 export async function GET(request: Request) {
+  req.cookies.set("session", "abc123", { httpOnly: true, path: "/" });
   const sessionToken = request.cookies.get("session");
   const hasSession = request.cookies.has("session");
   const allCookies = request.cookies.all();
+
+  // Deleting
+  req.cookies.delete("session", { path: "/" });
+  req.cookies.clear();
 }
 ```
 
@@ -99,6 +109,31 @@ export async function GET(request: Request) {
 
 **Type**: `() => Promise<FormData>`  
 **Description**: Asynchronously parses and returns the request body as a FormData object. Useful for file uploads and multipart form data.
+
+```typescript
+interface FastayFile {
+  name: string;
+  type: string;
+  size: number;
+  buffer: Buffer;
+  arrayBuffer(): ArrayBuffer;
+}
+
+interface FastayFormData {
+  get(key: string): string | FastayFile | null;
+  getAll(key: string): (string | FastayFile)[];
+  has(key: string): boolean;
+  append(key: string, value: string | FastayFile): void;
+  set(key: string, value: string | FastayFile): void;
+  delete(key: string): void;
+  entries(): IterableIterator<[string, string | FastayFile]>;
+  raw: { fields: Record<string, string | string[]>; files: Record<string, FastayFile[]> };
+}
+
+formData(): Promise<FastayFormData>;
+```
+
+Example to use
 
 ```typescript
 export async function POST(request: Request) {
@@ -151,15 +186,15 @@ export async function GET(request: Request) {
 ### `method`
 
 **Type**: `string`  
-**Description**: HTTP method of the request: `'GET'`, `'POST'`, `'PUT'`, `'DELETE'`, `'PATCH'`, `'OPTIONS'`, or `'HEAD'`.
+**Description**: HTTP method of the request: `'GET'`, `'POST'`, `'PUT'`, `'DELETE'`, `'PATCH'`, `'OPTIONS'`, `'HEAD' or 'ALL'`.
 
 ```typescript
-export async function handler(request: Request) {
-  if (request.method === "GET") {
-    // Handle GET request
-  } else if (request.method === "POST") {
-    // Handle POST request
-  }
+export async function GET(request: Request) {
+  return { message: "Handle GET request" };
+}
+
+export async function POST(request: Request) {
+  return { message: "Handle POST request" };
 }
 ```
 
