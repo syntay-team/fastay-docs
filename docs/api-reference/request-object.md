@@ -7,6 +7,18 @@ description: "Complete API reference for the Fastay Request object, extending Ex
 
 The Fastay Request object extends Express.js's Request interface, providing access to HTTP request data, headers, parameters, cookies, and body content. It is automatically passed to all route handlers as the first parameter.
 
+```typescript
+import { Request } from "@syntay/fastay";
+// or, preferred in TypeScript:
+import type { Request } from "@syntay/fastay";
+
+export async function GET(request: Request) {
+  return { path: request.path };
+}
+```
+
+Both import forms work. `import type` is preferred because `Request` is a TypeScript interface and is erased at compile time.
+
 ## Interface Definition
 
 ```typescript
@@ -14,7 +26,7 @@ interface Request extends http.IncomingMessage {
   // Core Express properties
   app: Express;
   baseUrl: string;
-  body: any;
+  body: Promise<any>;
   cookies: RequestCookies;
   fresh: boolean;
   hostname: string;
@@ -22,13 +34,12 @@ interface Request extends http.IncomingMessage {
   ips: string[];
   method: string;
   originalUrl: string;
-  params: any;
+  params: Record<string, string>;
   path: string;
   protocol: string;
-  query: any;
+  query: Record<string, string | string[] | undefined>;
   route: any;
   secure: boolean;
-  signedCookies: any;
   stale: boolean;
   subdomains: string[];
   xhr: boolean;
@@ -44,13 +55,9 @@ interface Request extends http.IncomingMessage {
   range(size: number, options?: any): any;
 
   // FormData handling
-  formData(): Promise<FormData>;
+  formData(): Promise<FastayFormData>;
 
-  // Additional middleware properties
-  file?: Express.Multer.File;
-  files?:
-    | Express.Multer.File[]
-    | { [fieldname: string]: Express.Multer.File[] };
+  // Middleware-added properties (not populated by Fastay itself)
   user?: any;
   session?: any;
   sessionID?: string;
@@ -63,22 +70,25 @@ interface Request extends http.IncomingMessage {
 
 ### `body`
 
-**Type**: `any`  
-**Description**: Contains parsed request body data. Populated by body-parsing middleware like `express.json()` or `express.urlencoded()`. Defaults to `undefined` until middleware processes the request.
+**Type**: `Promise<any>`
+
+**Description**: The parsed request body. `request.body` is a **Promise**; always `await` it. JSON and URL-encoded bodies are parsed by Fastay's built-in parsers before the handler runs.
 
 ```typescript
-// Access JSON request body
 export async function POST(request: Request) {
-  const userData = await request.body;
-  // TypeScript users should cast to expected interface
-  const data = userData as { name: string; email: string };
+  const body = await request.body;
+  const { name, email } = body as { name: string; email: string };
+  return { name, email };
 }
 ```
 
+Accessing `request.body` without `await` returns the Promise, not the data. This is by design: it lets Fastay support JSON, URL-encoded, and streamed bodies uniformly.
+
 ### `cookies`
 
-**Type**: `RequestCookies`  
-**Description**: Object containing request cookies with helper methods.
+**Type**: `RequestCookies`
+
+**Description**: Request cookies, parsed from the `Cookie` header. Cookies set via `set()` are queued and flushed on `res.end`, so they reach the client.
 
 ```typescript
 interface RequestCookies {
@@ -92,23 +102,28 @@ interface RequestCookies {
   applyToResponse(res: ServerResponse): void;
 }
 
-// Usage examples
 export async function GET(request: Request) {
-  req.cookies.set("session", "abc123", { httpOnly: true, path: "/" });
-  const sessionToken = request.cookies.get("session");
-  const hasSession = request.cookies.has("session");
-  const allCookies = request.cookies.all();
+  const session = request.cookies.get("session");
+  if (!session) {
+    return { status: 401, body: { error: "No session cookie" } };
+  }
+  return { session: session.value };
+}
 
-  // Deleting
-  req.cookies.delete("session", { path: "/" });
-  req.cookies.clear();
+export async function POST(request: Request) {
+  request.cookies.set("session", "abc123", { httpOnly: true, path: "/" });
+  request.cookies.delete("old", { path: "/" });
+  return { ok: true };
 }
 ```
 
+When deleting, pass the same `path` (and `domain`) used when the cookie was set. If the cookie was set in the same request, `delete` reuses the stored options automatically.
+
 ### `formData()`
 
-**Type**: `() => Promise<FormData>`  
-**Description**: Asynchronously parses and returns the request body as a FormData object. Useful for file uploads and multipart form data.
+**Type**: `() => Promise<FastayFormData>`
+
+**Description**: Parses a `multipart/form-data` body and returns a `FastayFormData` instance. Use it for file uploads and form submissions.
 
 ```typescript
 interface FastayFile {
@@ -127,57 +142,87 @@ interface FastayFormData {
   set(key: string, value: string | FastayFile): void;
   delete(key: string): void;
   entries(): IterableIterator<[string, string | FastayFile]>;
-  raw: { fields: Record<string, string | string[]>; files: Record<string, FastayFile[]> };
+  raw: {
+    fields: Record<string, string | string[]>;
+    files: Record<string, FastayFile[]>;
+  };
 }
-
-formData(): Promise<FastayFormData>;
 ```
-
-Example to use
 
 ```typescript
 export async function POST(request: Request) {
   const formData = await request.formData();
-  const file = formData.get("avatar") as File;
+
   const title = formData.get("title") as string;
+  const file = formData.get("avatar") as FastayFile;
+
+  if (!file) {
+    return { status: 400, body: { error: "No file uploaded" } };
+  }
+
+  const buffer = Buffer.from(await file.arrayBuffer());
+  // ...
 }
 ```
 
+`FastayFormData` is not the browser `FormData`. It implements `get`, `getAll`, `has`, `append`, `set`, `delete`, `entries` and `raw`, but not `keys`, `values`, `forEach` or `[Symbol.iterator]`.
+
 ### `params`
 
-**Type**: `any`  
-**Description**: Object containing route parameters from dynamic routes.
+**Type**: `Record<string, string>`
+
+**Description**: Route parameters from dynamic segments.
 
 ```typescript
-// Route: /api/users/[id]/route.ts
+// File: src/api/users/[id]/route.ts
 // Request: GET /api/users/123
 export async function GET(request: Request) {
   const userId = request.params.id; // "123"
 }
 ```
 
-### `query`
+Parameter names are sanitized: `[user-id]` becomes `:user_id`, so `request.params.user_id` is the key.
 
-**Type**: `any`  
-**Description**: Object containing parsed query string parameters.
+Catch-all segments (`[...path]`) put the captured value in `request.params.path`:
 
 ```typescript
-// Request: GET /api/users?role=admin&page=2&limit=20
+// File: src/api/files/[...path]/route.ts
+// Request: GET /api/files/a/b/c
 export async function GET(request: Request) {
-  const role = request.query.role; // "admin"
-  const page = request.query.page; // "2"
-  const limit = request.query.limit; // "20"
+  const segments = request.params.path.split("/"); // ["a", "b", "c"]
 }
+```
+
+### `query`
+
+**Type**: `Record<string, string | string[] | undefined>`
+
+**Description**: Parsed query string parameters. Values are strings. Repeated keys become arrays.
+
+```typescript
+// Request: GET /api/users?role=admin&page=2&tags=a&tags=b
+export async function GET(request: Request) {
+  const role = request.query.role;   // "admin"
+  const page = request.query.page;   // "2"
+  const tags = request.query.tags;   // ["a", "b"]
+}
+```
+
+Convert to numbers as needed:
+
+```typescript
+const page = parseInt(request.query.page as string, 10) || 1;
 ```
 
 ### `headers`
 
-**Type**: `http.IncomingHttpHeaders`  
-**Description**: Object containing HTTP request headers (case-insensitive).
+**Type**: `http.IncomingHttpHeaders`
+
+**Description**: Request headers. Header names are lowercased.
 
 ```typescript
 export async function GET(request: Request) {
-  const authHeader = request.headers.authorization;
+  const auth = request.headers.authorization;
   const contentType = request.get("content-type");
   const userAgent = request.headers["user-agent"];
 }
@@ -185,258 +230,311 @@ export async function GET(request: Request) {
 
 ### `method`
 
-**Type**: `string`  
-**Description**: HTTP method of the request: `'GET'`, `'POST'`, `'PUT'`, `'DELETE'`, `'PATCH'`, `'OPTIONS'`, `'HEAD' or 'ALL'`.
+**Type**: `string`
+
+**Description**: HTTP method of the request. Values are `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `OPTIONS`, `HEAD`, or any custom method sent by the client. `ALL` is not a method; it is a handler export that maps to `router.all`.
 
 ```typescript
 export async function GET(request: Request) {
-  return { message: "Handle GET request" };
+  return { method: request.method }; // "GET"
 }
 
-export async function POST(request: Request) {
-  return { message: "Handle POST request" };
+export async function ALL(request: Request) {
+  return { method: request.method }; // whatever the client sent
 }
 ```
 
 ### `path`
 
-**Type**: `string`  
-**Description**: Path portion of the request URL (without query string).
+**Type**: `string`
+
+**Description**: Path portion of the request URL, without the query string.
 
 ```typescript
 // Request: GET /api/users?sort=desc
-console.log(request.path); // "/api/users"
+request.path; // "/api/users"
 ```
 
 ### `url`
 
-**Type**: `string`  
-**Description**: Complete request URL including query string.
+**Type**: `string`
+
+**Description**: Request URL including the query string, relative to the mount point.
 
 ```typescript
 // Request: GET /api/users?sort=desc
-console.log(request.url); // "/api/users?sort=desc"
+request.url; // "/users?sort=desc" (mount path stripped by Express)
 ```
 
 ### `originalUrl`
 
-**Type**: `string`  
+**Type**: `string`
+
 **Description**: Original request URL before any internal rewriting.
+
+```typescript
+// Request: GET /api/users?sort=desc
+request.originalUrl; // "/api/users?sort=desc"
+```
 
 ## URL and Path Properties
 
-| Property      | Type     | Example                  | Description               |
-| ------------- | -------- | ------------------------ | ------------------------- |
-| `baseUrl`     | `string` | `"/api"`                 | Mount path of router      |
-| `path`        | `string` | `"/users"`               | Path without query string |
-| `url`         | `string` | `"/users?sort=desc"`     | Full URL with query       |
-| `originalUrl` | `string` | `"/api/users?sort=desc"` | Original URL              |
-| `protocol`    | `string` | `"https"`                | `http` or `https`         |
-| `hostname`    | `string` | `"api.example.com"`      | Host from Host header     |
+| Property      | Type     | Example                  | Description                      |
+| ------------- | -------- | ------------------------ | -------------------------------- |
+| `baseUrl`     | `string` | `"/api"`                 | Mount path of the router         |
+| `path`        | `string` | `"/users"`               | Path without query string        |
+| `url`         | `string` | `"/users?sort=desc"`     | URL with query, mount stripped   |
+| `originalUrl` | `string` | `"/api/users?sort=desc"` | Original URL                     |
+| `protocol`    | `string` | `"https"`                | `http` or `https`                |
+| `hostname`    | `string` | `"api.example.com"`      | Host from the `Host` header      |
 
 ## Client Information Properties
 
 ### `ip`
 
-**Type**: `string`  
-**Description**: Remote IP address of the client. Respects `trustProxy` setting.
+**Type**: `string`
+
+**Description**: Client IP address. When `trustProxy` is enabled, it is derived from the left-most `X-Forwarded-For` entry.
 
 ### `ips`
 
-**Type**: `string[]`  
-**Description**: Array of IP addresses from `X-Forwarded-For` header when behind proxy.
+**Type**: `string[]`
+
+**Description**: IPs from `X-Forwarded-For` when `trustProxy` is enabled. Empty array otherwise.
+
+```typescript
+// with trustProxy: true and X-Forwarded-For: 1.2.3.4, 5.6.7.8
+request.ip;  // "1.2.3.4"
+request.ips; // ["1.2.3.4", "5.6.7.8"]
+```
 
 ### `xhr`
 
-**Type**: `boolean`  
-**Description**: `true` if request has `X-Requested-With: XMLHttpRequest` header.
+**Type**: `boolean`
+
+**Description**: `true` if the request has `X-Requested-With: XMLHttpRequest`.
 
 ### `subdomains`
 
-**Type**: `string[]`  
-**Description**: Array of subdomains from hostname.
+**Type**: `string[]`
+
+**Description**: Subdomains from the hostname, reversed.
 
 ```typescript
 // Host: "api.staging.example.com"
-console.log(request.subdomains); // ["staging", "api"]
+request.subdomains; // ["staging", "api"]
 ```
 
 ## Content Negotiation Methods
 
 ### `accepts(types)`
 
-**Type**: `(string | string[]) => string | false`  
-**Description**: Checks Accept header, returns best match or `false`.
+**Type**: `(string | string[]) => string | false`
+
+**Description**: Returns the best match from the `Accept` header, or `false`.
 
 ```typescript
-const bestType = request.accepts(["json", "html", "xml"]);
-// Returns: "json" or "html" or "xml" or false
+request.accepts(["json", "html", "xml"]); // "json" | "html" | "xml" | false
 ```
 
 ### `acceptsCharsets(charsets)`
 
-**Type**: `(string | string[]) => string | false`  
-**Description**: Checks Accept-Charset header.
+**Type**: `(string | string[]) => string | false`
+
+**Description**: Returns the best match from the `Accept-Charset` header.
 
 ### `acceptsEncodings(encodings)`
 
-**Type**: `(string | string[]) => string | false`  
-**Description**: Checks Accept-Encoding header.
+**Type**: `(string | string[]) => string | false`
+
+**Description**: Returns the best match from the `Accept-Encoding` header.
 
 ### `acceptsLanguages(langs)`
 
-**Type**: `(string | string[]) => string | false`  
-**Description**: Checks Accept-Language header.
+**Type**: `(string | string[]) => string | false`
+
+**Description**: Returns the best match from the `Accept-Language` header.
 
 ## Header Methods
 
 ### `get(field)`
 
-**Type**: `(string) => string`  
-**Description**: Gets request header (case-insensitive). Alias: `header()`.
+**Type**: `(string) => string`
+
+**Description**: Returns a header value (case-insensitive). Alias: `header()`.
 
 ```typescript
-const contentType = request.get("Content-Type");
-const authHeader = request.header("Authorization");
+request.get("Content-Type");
+request.header("Authorization");
 ```
 
 ### `is(types)`
 
-**Type**: `(string | string[]) => string | false`  
-**Description**: Checks Content-Type header.
+**Type**: `(string | string[]) => string | false`
+
+**Description**: Checks the `Content-Type` header against the given types.
 
 ```typescript
 // Content-Type: application/json
-request.is("json"); // => 'json'
-request.is("application/json"); // => 'application/json'
+request.is("json");              // "json"
+request.is("application/json");  // "application/json"
+request.is("html");              // false
 ```
 
 ## Cookie Handling
 
-Fastay provides a simplified cookie API on top of Express.js:
+Fastay parses cookies into a `RequestCookies` instance. Use `set` and `delete` to queue `Set-Cookie` headers; they are flushed on `res.end`.
 
 ```typescript
-// Check if cookie exists
-if (request.cookies.has("session")) {
-  // Get cookie value
-  const session = request.cookies.get("session");
-  console.log(session?.value);
+export async function GET(request: Request) {
+  if (request.cookies.has("session")) {
+    const session = request.cookies.get("session");
+    return { value: session?.value };
+  }
+
+  return { cookies: request.cookies.all() };
 }
 
-// Get all cookies as object
-const allCookies = request.cookies.all();
-// { session: "abc123", theme: "dark" }
-```
-
-## File Upload Properties
-
-When using multer or similar middleware:
-
-### `file`
-
-**Type**: `Express.Multer.File | undefined`  
-**Description**: Single uploaded file.
-
-### `files`
-
-**Type**: `Express.Multer.File[] | { [fieldname: string]: Express.Multer.File[] } | undefined`  
-**Description**: Multiple uploaded files.
-
-```typescript
-interface MulterFile {
-  fieldname: string;
-  originalname: string;
-  encoding: string;
-  mimetype: string;
-  size: number;
-  destination: string;
-  filename: string;
-  path: string;
-  buffer: Buffer;
+export async function POST(request: Request) {
+  request.cookies.set("session", "abc123", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+  });
+  return { ok: true };
 }
 ```
+
+Cookies set via `return { cookies: { ... } }` in a handler are also queued through `RequestCookies`, so they are flushed on `res.end`.
+
+Fastay does not sign cookies. If you need signed cookies, sign the value yourself with `crypto` and store the signature alongside it.
 
 ## Authentication Properties
 
+These properties are not populated by Fastay. They exist only if the corresponding middleware is installed and configured.
+
 ### `user`
 
-**Type**: `any`  
-**Description**: Authenticated user object (set by authentication middleware).
+**Type**: `any`
+
+**Description**: The authenticated user. Set by your own authentication middleware.
 
 ```typescript
-// After auth middleware runs
 export async function GET(request: Request) {
-  if (request.user) {
-    return { data: `Hello ${request.user.name}` };
+  if (!request.user) {
+    return { status: 401, body: { error: "Authentication required" } };
   }
-  return { error: "Not authenticated" };
+  return { user: request.user };
+}
+```
+
+A common pattern is to read a JWT from the `Authorization` header and set `request.user` in a Fastay middleware:
+
+```typescript
+import jwt from "jsonwebtoken";
+
+export async function auth(request: Request, response: Response, next: Next) {
+  const header = request.headers.authorization;
+  if (!header?.startsWith("Bearer ")) {
+    return response.status(401).json({ error: "No token" });
+  }
+
+  try {
+    request.user = jwt.verify(header.slice(7), process.env.JWT_SECRET!);
+    next();
+  } catch {
+    return response.status(401).json({ error: "Invalid token" });
+  }
 }
 ```
 
 ### `session`
 
-**Type**: `any`  
-**Description**: Session object (set by express-session middleware).
+**Type**: `any`
+
+**Description**: Session object set by `express-session`. Not installed by Fastay.
 
 ### `sessionID`
 
-**Type**: `string | undefined`  
-**Description**: Session ID.
+**Type**: `string | undefined`
+
+**Description**: Session ID set by `express-session`.
 
 ### `authInfo`
 
-**Type**: `any`  
-**Description**: Additional authentication context.
+**Type**: `any`
+
+**Description**: Additional authentication context, typically set by Passport.js.
 
 ## Security Properties
 
 ### `secure`
 
-**Type**: `boolean`  
-**Description**: `true` if request is over TLS (HTTPS). Equivalent to `request.protocol === 'https'`.
+**Type**: `boolean`
+
+**Description**: `true` if the request is over TLS. Equivalent to `request.protocol === "https"`.
 
 ### `fresh`
 
-**Type**: `boolean`  
-**Description**: `true` if request is cache-fresh (for conditional GET requests).
+**Type**: `boolean`
+
+**Description**: `true` if the request is cache-fresh for conditional GET requests.
 
 ### `stale`
 
-**Type**: `boolean`  
+**Type**: `boolean`
+
 **Description**: Opposite of `fresh`.
 
 ### `cspNonce`
 
-**Type**: `string | undefined`  
-**Description**: Content Security Policy nonce (set by helmet middleware).
+**Type**: `string | undefined`
 
-## FormData Special Handling
+**Description**: CSP nonce set by `helmet`. Not installed by Fastay.
 
-Fastay provides a `formData()` method that returns a native FormData object:
+## FormData in Practice
+
+`formData()` returns a `FastayFormData` instance. The `FastayFile` class has `name`, `type`, `size`, `buffer`, and `arrayBuffer()`. It does not have a filesystem `path`; use `buffer` or `arrayBuffer()` to read the content.
 
 ```typescript
 export async function POST(request: Request) {
   const formData = await request.formData();
 
-  // Get text fields
   const name = formData.get("name") as string;
-  const email = formData.get("email") as string;
+  const avatar = formData.get("avatar") as FastayFile | null;
 
-  // Get files
-  const avatar = formData.get("avatar") as File;
-  const attachments = formData.getAll("attachments") as File[];
+  if (!avatar) {
+    return { status: 400, body: { error: "No file uploaded" } };
+  }
 
-  // File properties
-  console.log(avatar.name); // Original filename
-  console.log(avatar.size); // File size in bytes
-  console.log(avatar.type); // MIME type
-  console.log(avatar.path); // Temporary file path
+  const buffer = Buffer.from(await avatar.arrayBuffer());
+
+  return {
+    name,
+    file: {
+      name: avatar.name,
+      size: avatar.size,
+      type: avatar.type,
+      bytes: buffer.length,
+    },
+  };
+}
+```
+
+Multiple files with the same field name:
+
+```typescript
+const files = formData.getAll("files") as FastayFile[];
+for (const file of files) {
+  const buffer = Buffer.from(await file.arrayBuffer());
+  // ...
 }
 ```
 
 ## Common Patterns
 
-### Type-Safe Request Handling
+### Type-safe body handling
 
 ```typescript
 interface CreateUserRequest {
@@ -446,86 +544,82 @@ interface CreateUserRequest {
 }
 
 export async function POST(request: Request) {
-  // Type assertion for TypeScript
-  const data = (await request.body) as CreateUserRequest;
-
-  // Access with type safety
-  const { name, email, age } = data;
+  const body = (await request.body) as CreateUserRequest;
+  const { name, email, age } = body;
+  return { name, email, age };
 }
 ```
 
-### Parameter and Query Validation
+### Query parameters
 
 ```typescript
 export async function GET(request: Request) {
-  // Route parameters
-  const { id } = request.params;
-
-  // Query parameters (always strings)
-  const { page = "1", limit = "20" } = request.query;
-
-  // Convert to numbers
-  const pageNum = parseInt(page as string);
-  const limitNum = parseInt(limit as string);
+  const page = parseInt(request.query.page as string, 10) || 1;
+  const limit = parseInt(request.query.limit as string, 10) || 20;
+  return { page, limit };
 }
 ```
 
-### Authentication Check
+### JWT authentication
 
 ```typescript
-export async function protectedRoute(request: Request) {
-  if (!request.user) {
-    // Handle unauthenticated request
-    return {
-      status: 401,
-      body: { error: "Authentication required" },
+import jwt from "jsonwebtoken";
+
+function getUserId(request: Request): string | null {
+  const header = request.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return null;
+  try {
+    const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET!) as {
+      id: string;
     };
+    return decoded.id;
+  } catch {
+    return null;
   }
+}
 
-  // User is authenticated
-  return { data: `Hello ${request.user.name}` };
+export async function GET(request: Request) {
+  const userId = getUserId(request);
+  if (!userId) {
+    return { status: 401, body: { error: "Unauthorized" } };
+  }
+  return { userId };
 }
 ```
 
-### File Upload Handling
+### File upload
 
 ```typescript
-export async function uploadRoute(request: Request) {
+export async function POST(request: Request) {
   const formData = await request.formData();
-  const file = formData.get("document") as File;
+  const file = formData.get("document") as FastayFile | null;
 
   if (!file) {
-    return {
-      status: 400,
-      body: { error: "No file uploaded" },
-    };
+    return { status: 400, body: { error: "No file uploaded" } };
   }
 
-  // Process the uploaded file
+  const buffer = Buffer.from(await file.arrayBuffer());
+
   return {
-    message: "File uploaded successfully",
-    file: {
-      name: file.name,
-      size: file.size,
-      type: file.type,
-    },
+    message: "File uploaded",
+    file: { name: file.name, size: file.size, type: file.type, bytes: buffer.length },
   };
 }
 ```
 
 ## Middleware-Added Properties
 
-Various middleware can add properties to the Request object:
+The following properties are only present if the corresponding middleware is installed. Fastay itself does not populate them.
 
-| Middleware             | Property Added  | Type             | Description        |
-| ---------------------- | --------------- | ---------------- | ------------------ |
-| `express.json()`       | `body`          | `any`            | Parsed JSON body   |
-| `express.urlencoded()` | `body`          | `any`            | Parsed form data   |
-| `cookie-parser`        | `cookies`       | `RequestCookies` | Parsed cookies     |
-| `express-session`      | `session`       | `any`            | Session object     |
-| Passport.js            | `user`          | `any`            | Authenticated user |
-| multer                 | `file`, `files` | `Multer.File`    | Uploaded files     |
-| helmet                 | `cspNonce`      | `string`         | CSP nonce          |
+| Middleware             | Property         | Type             | Notes                          |
+| ---------------------- | ---------------- | ---------------- | ------------------------------ |
+| `express.json()`       | `body`           | `Promise<any>`   | Parsed by Fastay automatically |
+| `express.urlencoded()` | `body`           | `Promise<any>`   | Parsed by Fastay automatically |
+| Your auth middleware   | `user`           | `any`            | Set by the middleware          |
+| `express-session`      | `session`        | `any`            | Not installed by Fastay        |
+| Passport.js            | `user`, `authInfo` | `any`          | Not installed by Fastay        |
+| multer                 | `file`, `files`  | `Multer.File`    | Fastay uses `formData()`, not multer |
+| helmet                 | `cspNonce`       | `string`         | Not installed by Fastay        |
 
 ## Inheritance Chain
 
@@ -537,10 +631,11 @@ Express.Request (Express.js)
 Fastay.Request (Fastay)
 ```
 
-Fastay Request includes all properties and methods from both Node.js's `http.IncomingMessage` and Express.js's `Request`, plus Fastay-specific enhancements like the simplified cookie API and `formData()` method.
+Fastay Request includes properties and methods from Node.js's `http.IncomingMessage` and Express's `Request`, plus the Fastay cookie API and `formData()`.
 
 ## See Also
 
-- [Response Object](./response-object.md) – Response object API reference
-- [Middleware API](./middleware-api.md) – Middleware configuration and usage
-- [Express.js Request Documentation](https://expressjs.com/en/api.html#req) – Base Express.js request API
+- [Response Object](./response-object.md)
+- [Middleware API](./middleware-api.md)
+- [Routing](./routing.md)
+- [Express.js Request Documentation](https://expressjs.com/en/api.html#req)

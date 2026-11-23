@@ -34,7 +34,7 @@ This pattern keeps test files close to what they test. For example, `src/api/use
 
 ## Testing Fastay Routes
 
-Fastay provides a test mode that makes route testing straightforward. The `createApp` function accepts a `mode: 'test'` option that configures the application appropriately for testing. Using `port: 0` tells Fastay to use a random available port, avoiding conflicts.
+Fastay provides a test mode that makes route testing straightforward. The `createApp` function accepts a `mode: 'test'` option that configures the application appropriately for testing. In `mode: 'test'`, Fastay skips `server.listen`, so `createApp` resolves immediately with the Express app ready to be driven by Supertest. The `port: 0` option is still accepted for symmetry with dev/prod, but no port is actually bound in test mode.
 
 ```typescript
 import { describe, it, expect, beforeAll } from "vitest";
@@ -62,7 +62,7 @@ describe("Hello Route", () => {
 });
 ```
 
-This pattern creates a Fastay application instance specifically for testing, providing clean isolation between test suites.
+This pattern creates a Fastay application instance specifically for testing, providing clean isolation between test suites. Because `createApp` returns `{ app, server }`, assign `result.app` to your local `app` variable and pass it to Supertest. If a test needs a real listening server (for example, to exercise raw HTTP or WebSocket), start `result.server` explicitly with `server.listen(0)` and read the assigned port from `server.address()`.
 
 ## Testing Protected Routes
 

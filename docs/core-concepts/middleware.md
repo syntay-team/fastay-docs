@@ -4,21 +4,25 @@ title: "Middleware"
 
 # Middleware System
 
-Fastay's middleware system provides a powerful way to intercept and process HTTP requests before they reach your route handlers. Middleware functions can perform tasks like authentication, logging, data validation, request transformation, and more.
+Fastay middleware intercepts HTTP requests before they reach route handlers. Use it for authentication, logging, validation, rate limiting, and CORS.
 
-### What is Middleware?
+## What is middleware
 
-Middleware is software that sits between the client request and your route handlers. It can:
+A middleware function sits between the request and the route handler. It can:
 
-- **Inspect** incoming requests
-- **Modify** requests and responses
-- **Execute** code before/after route handlers
-- **Terminate** the request-response cycle
-- **Pass control** to the next middleware or route handler
+- Inspect the request.
+- Modify the request or the response.
+- Run code before or after the handler.
+- End the request early (for example, reject an unauthenticated call).
+- Pass control to the next middleware or the handler.
 
-Think of middleware as a series of checkpoints that requests must pass through before reaching their destination.
+## How middleware works in Fastay
 
-## How Middleware Works in Fastay
+Each middleware receives three arguments:
+
+- `request`: the Fastay `Request`.
+- `response`: the Fastay `Response`.
+- `next`: a function that continues the chain.
 
 ### The Middleware Chain
 
@@ -31,68 +35,39 @@ When a request hits your Fastay application, it goes through a pipeline of middl
   />
 </div>
 
-Each middleware function receives three parameters:
+When a middleware calls `next()`, the next middleware runs. When it sends a response, the chain stops.
 
-- `request`: The HTTP request object
-- `response`: The HTTP response object
-- `next`: A function to pass control to the next middleware
-
-### Middleware Execution Flow
-
-1. **Request arrives** at the server
-2. **Middleware 1** processes the request (or modifies response)
-3. **Middleware 1** calls `next()` to pass to Middleware 2
-4. This continues until the **Route Handler** is reached
-5. The **Route Handler** sends the final response
-6. Response flows back through middleware in reverse order (if they modify responses)
-
-## Creating Your First Middleware
-
-### Basic Middleware Structure
-
-Let's create a simple logging middleware:
+## Creating a middleware
 
 ```typescript
 // src/middlewares/logger.ts
 import { Request, Response, Next } from "@syntay/fastay";
 
 export async function logger(request: Request, response: Response, next: Next) {
-  // Record the start time
-  const startTime = Date.now();
+  const startedAt = Date.now();
 
-  // Log request details
-  console.log(
-    `${request.method} ${
-      request.path
-    } - Received at ${new Date().toISOString()}`
-  );
-
-  // Hook into when the response is finished
   response.on("finish", () => {
-    const duration = Date.now() - startTime;
-    const statusCode = response.statusCode;
-
+    const elapsed = Date.now() - startedAt;
     console.log(
-      `${request.method} ${request.path} - ${statusCode} - ${duration}ms`
+      `${request.method} ${request.path} ${response.statusCode} ${elapsed}ms`,
     );
   });
 
-  // Pass control to the next middleware or route
   next();
 }
 ```
 
-**What this middleware does:**
+What it does:
 
-1. Records the request start time
-2. Logs when a request arrives
-3. Sets up an event listener for when the response is sent
-4. Logs the request duration and status code when complete
-5. Calls `next()` to continue processing
+1. Records the start time.
+2. Attaches a `finish` listener that runs when the response is sent.
+3. Calls `next()` to continue.
 
-### Applying Middleware to Routes
+The `finish` listener runs after the response is sent, so it can read `response.statusCode` and the elapsed time.
 
-Middlewares need to be registered in Fastay's middleware configuration file:
+## Registering middleware
+
+Middleware is registered in `src/middlewares/middleware.ts` using `createMiddleware`:
 
 ```typescript
 // src/middlewares/middleware.ts
@@ -101,207 +76,198 @@ import { logger } from "./logger";
 import { auth } from "./auth";
 
 export const middleware = createMiddleware({
-  // Apply logger to ALL routes
-  "/": [logger],
-
-  // Apply auth middleware only to specific routes
-  "/api/admin": [auth],
-  "/api/users": [auth],
-
-  // Apply multiple middlewares to a route (executed in order)
-  "/api/secure": [logger, auth, validation],
+  "/api/hello": [logger],
+  "/api/admin/*": [auth],
+  "/api/users": [auth, logger],
 });
 ```
 
-**Key points about middleware registration:**
+`createMiddleware` returns a function `(app) => void`. Fastay calls it during boot; you do not call `app.use` yourself.
 
-- Use `"/"` to apply middleware to all routes
-- Route paths are relative to your `baseRoute` configuration
-- Middlewares execute in the order they're defined in the array
-- You can apply different middleware combinations to different routes
+## Path matching
 
-## Core Middleware Concepts
+Matching is exact by default. Wildcards are explicit.
 
-### The Three Middleware Parameters
+| Pattern        | Matches                                       | Does not match   |
+| -------------- | --------------------------------------------- | ---------------- |
+| `/api/users`   | `/api/users`, `/api/users/`                   | `/api/users/123` |
+| `/api/users/*` | `/api/users`, `/api/users/`, `/api/users/123` | `/other`         |
+| `/api/*/admin` | rejected at boot                              | —                |
 
-Every middleware function receives these three parameters:
+Rules:
+
+- **Exact match** (no `*`): matches only its own path and the trailing-slash variant.
+- **Wildcard suffix** (`/*`): matches the base path and everything below it.
+- **`*` must be at the end**: `"/api/*/admin"` throws at boot.
+- **Trailing slashes are normalized**: `"/api/users/"` and `"/api/users"` are equivalent.
+- **No inheritance**: `"/api/dashboard"` does not run for `/api/dashboard/user`. Use `"/api/dashboard/*"` if you want a guard for every path below.
+
+### Example
+
+```typescript
+export const middleware = createMiddleware({
+  // Exact: runs only for /api/hello
+  "/api/hello": [helloMiddleware],
+
+  // Exact: runs only for /api/whoami
+  "/api/whoami": [bad],
+
+  // Wildcard: runs for /api/dashboard and everything below
+  "/api/dashboard/*": [dashboardAuth],
+
+  // Exact: runs only for /api/dashboard/user
+  "/api/dashboard/user": [userAuth],
+
+  // Exact: runs only for /api/dashboard/user/profile
+  "/api/dashboard/user/profile": [profileAuth],
+});
+```
+
+For `GET /api/dashboard/user/profile`:
+
+1. `dashboardAuth` runs (wildcard matches the prefix).
+2. `userAuth` does not run (exact match on `/api/dashboard/user`).
+3. `profileAuth` runs (exact match).
+
+For `GET /api/dashboard/user`:
+
+1. `dashboardAuth` runs.
+2. `userAuth` runs.
+3. `profileAuth` does not run.
+
+For `GET /api/dashboard/settings`:
+
+1. `dashboardAuth` runs.
+2. No exact match.
+
+## Execution order
+
+For a single request, middleware runs in this order:
+
+1. Cookies middleware (creates `request.cookies`).
+2. CORS handler (if `enableCors` is set).
+3. `formDataMiddleware`.
+4. Fastay `middlewares` from `createApp`.
+5. Auto-loaded `src/middlewares/middleware.ts`.
+6. Health check route (`${baseRoute}/health`).
+7. Body parsers (`express.json`, `express.urlencoded`).
+8. Static folders (in order).
+9. `expressOptions.middlewares`.
+10. `X-Powered-By` middleware.
+11. Route handler.
+
+Within a `middlewares` map, entries run in **declaration order** (the order of keys in the object). There is no implicit specificity sorting.
+
+### Example
+
+```typescript
+export const middleware = createMiddleware({
+  "/api/dashboard/*": [dashboardAuth], // declared first, runs first
+  "/api/dashboard/user": [userAuth], // declared second
+  "/api/dashboard/user/profile": [profileAuth], // declared third
+});
+```
+
+For `GET /api/dashboard/user/profile`:
+
+1. `dashboardAuth` runs.
+2. `userAuth` does not match.
+3. `profileAuth` runs.
+
+To change the order, change the declaration order. Declaring `/api/dashboard/user/profile` first would make `profileAuth` run before `dashboardAuth`.
+
+## The three arguments
 
 ```typescript
 export async function myMiddleware(
   request: Request,
   response: Response,
-  next: Next
+  next: Next,
 ) {
-  // 1. REQUEST OBJECT: Contains all information about the incoming request
-  console.log("Method:", request.method); // GET, POST, etc.
-  console.log("URL:", request.url); // /api/users?page=2
-  console.log("Headers:", request.headers); // All HTTP headers
-  console.log("IP Address:", request.ip); // Client IP address
-  console.log("Path:", request.path); // /api/users
-  console.log("Query:", request.query); // { page: "2" }
-  console.log("Params:", request.params); // Dynamic route parameters
-  console.log("Body:", await request.body); // Request body (JSON, FormData, etc.)
+  // request: method, url, headers, ip, path, query, params, body, cookies
+  console.log(request.method); // "GET"
+  console.log(request.path); // "/api/users"
+  console.log(request.query); // { page: "2" }
+  console.log(request.params); // { id: "123" }
+  console.log(await request.body); // parsed JSON
 
-  // 2. RESPONSE OBJECT: Allows modifying the response
+  // response: set headers, status, send body
   response.setHeader("X-Custom-Header", "value");
-  response.status(201); // Set HTTP status code
+  response.status(201);
 
-  // 3. NEXT FUNCTION: Passes control to the next middleware
-  next(); // Continue to next middleware or route handler
+  // next: continue the chain
+  next();
 }
 ```
 
-### The `next()` Function
+## The `next()` function
 
-The `next()` function is crucial in middleware. It controls the flow of execution:
+`next()` controls the flow:
+
+- `next()`: continue to the next middleware or the route handler.
+- `next(err)`: skip to the error handler.
+- `next("route")`: Express semantics; rarely needed in Fastay because matching is exact by default.
+
+If you send a response, do not call `next()`:
 
 ```typescript
-export async function middleware(
-  request: Request,
-  response: Response,
-  next: Next
-) {
-  // Option 1: Continue normally
-  next(); // Passes control to next middleware/route
-
-  // Option 2: Skip remaining middleware and go directly to route
-  next("route"); // Only works in certain scenarios
-
-  // Option 3: Pass an error to error-handling middleware
-  next(new Error("Something went wrong")); // Triggers error handler
-
-  // Option 4: End the request-response cycle
-  // Don't call next() if you're sending a response
-  response.status(401).json({ error: "Unauthorized" });
-  // No next() call here - request stops
+export async function auth(request: Request, response: Response, next: Next) {
+  if (!request.headers.authorization) {
+    return response.status(401).json({ error: "Unauthorized" });
+  }
+  next();
 }
 ```
 
-## Fastay Middleware Patterns
+## Common patterns
 
-Middleware in Fastay acts as a pipeline that processes HTTP requests before they reach your route handlers. They're perfect for cross-cutting concerns like authentication, validation, rate limiting, and CORS.
-
-### Authentication Middleware
-
-This middleware secures routes by verifying JSON Web Tokens (JWT) and ensuring users are authenticated and active.
+### Authentication
 
 ```typescript
 // src/middlewares/auth.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import jwt from "jsonwebtoken";
 
 export async function auth(request: Request, response: Response, next: Next) {
+  const header = request.headers.authorization;
+
+  if (!header?.startsWith("Bearer ")) {
+    return response.status(401).json({ error: "No token", code: "NO_TOKEN" });
+  }
+
   try {
-    // 1. Get token from Authorization header
-    const authHeader = request.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return response.status(401).json({
-        error: "No authentication token provided",
-        code: "NO_TOKEN",
-      });
-    }
-
-    // 2. Extract and verify token
-    const token = authHeader.substring(7); // Remove "Bearer "
-    const decoded = verifyJwtToken(token);
-
-    // 3. Check if token is valid
-    if (!decoded) {
-      return response.status(401).json({
-        error: "Invalid or expired token",
-        code: "INVALID_TOKEN",
-      });
-    }
-
-    // 4. Check if user exists and is active
-    const user = await database.users.findUnique({
-      where: { id: decoded.userId },
-    });
-
-    if (!user) {
-      return response.status(401).json({
-        error: "User not found",
-        code: "USER_NOT_FOUND",
-      });
-    }
-
-    if (!user.isActive) {
-      return response.status(403).json({
-        error: "User account is deactivated",
-        code: "ACCOUNT_DEACTIVATED",
-      });
-    }
-
-    // 5. Attach user to request for use in routes
-    request.user = user;
-
-    // 6. Continue to next middleware or route
+    request.user = jwt.verify(header.slice(7), process.env.JWT_SECRET!);
     next();
-  } catch (error) {
-    // Handle unexpected errors
-    console.error("Auth middleware error:", error);
-
-    response.status(500).json({
-      error: "Authentication failed",
-      code: "AUTH_ERROR",
-    });
+  } catch {
+    return response
+      .status(401)
+      .json({ error: "Invalid token", code: "INVALID_TOKEN" });
   }
 }
 ```
 
-#### How It Works:
-
-1. **Token Extraction**: Checks the `Authorization` header for a Bearer token
-2. **Token Validation**: Verifies the JWT signature and expiration
-3. **User Verification**: Ensures the user exists and is active in the database
-4. **Request Augmentation**: Attaches the authenticated user to the `request` object
-5. **Flow Control**: Calls `next()` to continue the request chain or returns an error response
-
-#### Usage in Routes:
-
-Once applied, the authenticated user becomes available in route handlers:
+Usage in a route:
 
 ```typescript
 // src/api/admin/dashboard/route.ts
 import { Request } from "@syntay/fastay";
 
 export async function GET(request: Request) {
-  // The auth middleware attached user data to the request
-  const currentUser = request.user;
-
-  return {
-    message: `Welcome, ${currentUser.name}!`,
-    role: currentUser.role,
-    permissions: currentUser.permissions,
-  };
+  return { user: request.user };
 }
 ```
 
-### Request Validation Middleware
-
-This middleware validates incoming request data using Zod schemas, ensuring data integrity before processing.
+### Validation
 
 ```typescript
 // src/middlewares/validate.ts
 import { Request, Response, Next } from "@syntay/fastay";
 import { z } from "zod";
 
-// Define validation schemas
-const userSchema = z.object({
-  name: z.string().min(2).max(100),
-  email: z.string().email(),
-  age: z.number().min(0).max(120).optional(),
-});
-
 export function validate(schema: z.ZodSchema) {
   return async function (request: Request, response: Response, next: Next) {
     try {
-      // Validate request body
-      const validatedData = schema.parse(await request.body);
-
-      // Replace request body with validated data
-      request.validatedBody = validatedData;
-
+      request.validatedBody = schema.parse(await request.body);
       next();
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -311,879 +277,344 @@ export function validate(schema: z.ZodSchema) {
             field: err.path.join("."),
             message: err.message,
           })),
-          code: "VALIDATION_ERROR",
         });
       }
-
-      // Pass other errors to error handling middleware
       next(error);
     }
   };
 }
-
-// Create specific validation middlewares
-export const validateUser = validate(userSchema);
-export const validateProduct = validate(productSchema);
 ```
 
-#### How It Works:
+`validate` runs for every method that matches the path. If you need it only for `POST`, write it as `if (request.method !== "POST") return next();` at the top, or split the route into a `POST`-only middleware (see "Method-specific middleware" below).
 
-1. **Schema Definition**: Uses Zod to define validation rules for data structures
-2. **Request Parsing**: Extracts and parses the request body
-3. **Validation**: Applies the schema to validate and coerce data
-4. **Data Attachment**: Stores validated data in `request.validatedBody`
-5. **Error Handling**: Returns detailed validation errors with field-specific messages
-
-#### Usage:
-
-```typescript
-// In middleware.ts
-import { validateUser } from "./validate";
-
-export const middleware = createMiddleware({
-  "/api/users": [validateUser],
-});
-
-// In route handler
-export async function POST(request: Request) {
-  // Access validated data
-  const userData = request.validatedBody;
-
-  // No need for additional validation here
-  const user = await database.users.create({
-    data: userData,
-  });
-
-  return { user };
-}
-```
-
-### Rate Limiting Middleware
-
-Protects your API from abuse by limiting the number of requests a client can make within a time window.
+### Rate limiting
 
 ```typescript
 // src/middlewares/rateLimit.ts
 import { Request, Response, Next } from "@syntay/fastay";
 
-// Simple in-memory store (use Redis in production)
-const requestCounts = new Map<string, { count: number; resetTime: number }>();
+const buckets = new Map<string, { count: number; resetAt: number }>();
 
-export function rateLimit(options: {
-  windowMs: number; // Time window in milliseconds
-  maxRequests: number; // Max requests per window
-  keyGenerator?: (req: Request) => string; // Custom key for grouping
-}) {
+export function rateLimit(options: { windowMs: number; max: number }) {
   return async function (request: Request, response: Response, next: Next) {
-    // Generate a unique key for this client (IP + optional user ID)
-    const key = options.keyGenerator
-      ? options.keyGenerator(request)
-      : `${request.ip}:${request.path}`;
-
+    const key = request.ip;
     const now = Date.now();
-    const windowMs = options.windowMs;
-    const maxRequests = options.maxRequests;
+    const bucket = buckets.get(key);
 
-    // Get or create rate limit record for this key
-    let record = requestCounts.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
 
-    if (!record || now > record.resetTime) {
-      // First request in this window or window has expired
-      record = {
-        count: 1,
-        resetTime: now + windowMs,
-      };
-      requestCounts.set(key, record);
-
-      // Set rate limit headers
-      response.setHeader("X-RateLimit-Limit", maxRequests.toString());
-      response.setHeader("X-RateLimit-Remaining", (maxRequests - 1).toString());
-      response.setHeader(
-        "X-RateLimit-Reset",
-        Math.ceil(record.resetTime / 1000).toString()
-      );
-
-      next();
-    } else if (record.count < maxRequests) {
-      // Increment count within the window
-      record.count++;
-      requestCounts.set(key, record);
-
-      // Update headers
-      response.setHeader("X-RateLimit-Limit", maxRequests.toString());
-      response.setHeader(
-        "X-RateLimit-Remaining",
-        (maxRequests - record.count).toString()
-      );
-      response.setHeader(
-        "X-RateLimit-Reset",
-        Math.ceil(record.resetTime / 1000).toString()
-      );
-
-      next();
-    } else {
-      // Rate limit exceeded
-      const retryAfter = Math.ceil((record.resetTime - now) / 1000);
-
+    if (bucket.count >= options.max) {
+      const retryAfter = Math.ceil((bucket.resetAt - now) / 1000);
       response.setHeader("Retry-After", retryAfter.toString());
-      response.status(429).json({
-        error: "Too many requests",
-        message: `Rate limit exceeded. Try again in ${retryAfter} seconds.`,
-        code: "RATE_LIMIT_EXCEEDED",
-        retryAfter,
-      });
+      return response
+        .status(429)
+        .json({ error: "Too many requests", retryAfter });
     }
 
-    // Clean up old records periodically
-    if (Math.random() < 0.01) {
-      // 1% chance on each request
-      for (const [oldKey, oldRecord] of requestCounts.entries()) {
-        if (now > oldRecord.resetTime) {
-          requestCounts.delete(oldKey);
-        }
-      }
-    }
-  };
-}
-
-// Pre-configured rate limiters
-export const apiRateLimit = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  maxRequests: 100, // 100 requests per minute
-});
-
-export const authRateLimit = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  maxRequests: 5, // 5 attempts per 15 minutes
-  keyGenerator: (req) => `${req.ip}:auth`, // Group all auth attempts
-});
-```
-
-#### How It Works:
-
-1. **Client Identification**: Creates a unique key for each client (IP + path or custom logic)
-2. **Request Counting**: Tracks request counts within configurable time windows
-3. **Limit Enforcement**: Blocks requests when limits are exceeded
-4. **Header Information**: Provides rate limit information via response headers
-5. **Memory Management**: Periodically cleans up expired records
-
-#### Key Features:
-
-- **Informative Headers**: Includes `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`
-- **Configurable Windows**: Set different limits per endpoint or use case
-- **429 Responses**: Returns standard "Too Many Requests" status with retry information
-- **Production Ready**: Designed to be extended with Redis for distributed systems
-
-### CORS Middleware
-
-Enables Cross-Origin Resource Sharing, allowing controlled access to your API from different origins.
-
-```typescript
-// src/middlewares/cors.ts
-import { Request, Response, Next } from "@syntay/fastay";
-
-export function cors(options: {
-  origin?: string | string[] | boolean;
-  methods?: string[];
-  allowedHeaders?: string[];
-  exposedHeaders?: string[];
-  credentials?: boolean;
-  maxAge?: number;
-}) {
-  return async function (request: Request, response: Response, next: Next) {
-    // Handle preflight requests (OPTIONS method)
-    if (request.method === "OPTIONS") {
-      // Set CORS headers
-      if (options.origin) {
-        const origin = request.headers.origin;
-
-        if (options.origin === true) {
-          // Allow any origin
-          response.setHeader("Access-Control-Allow-Origin", origin || "*");
-        } else if (Array.isArray(options.origin)) {
-          // Allow specific origins
-          if (origin && options.origin.includes(origin)) {
-            response.setHeader("Access-Control-Allow-Origin", origin);
-          }
-        } else if (typeof options.origin === "string") {
-          // Allow single origin
-          response.setHeader("Access-Control-Allow-Origin", options.origin);
-        }
-      }
-
-      // Set other CORS headers
-      if (options.methods) {
-        response.setHeader(
-          "Access-Control-Allow-Methods",
-          options.methods.join(", ")
-        );
-      }
-
-      if (options.allowedHeaders) {
-        response.setHeader(
-          "Access-Control-Allow-Headers",
-          options.allowedHeaders.join(", ")
-        );
-      }
-
-      if (options.exposedHeaders) {
-        response.setHeader(
-          "Access-Control-Expose-Headers",
-          options.exposedHeaders.join(", ")
-        );
-      }
-
-      if (options.credentials) {
-        response.setHeader("Access-Control-Allow-Credentials", "true");
-      }
-
-      if (options.maxAge) {
-        response.setHeader("Access-Control-Max-Age", options.maxAge.toString());
-      }
-
-      // End preflight request
-      return response.status(204).end();
-    }
-
-    // For regular requests, set CORS headers
-    if (options.origin) {
-      const origin = request.headers.origin;
-
-      if (options.origin === true) {
-        response.setHeader("Access-Control-Allow-Origin", origin || "*");
-      } else if (Array.isArray(options.origin)) {
-        if (origin && options.origin.includes(origin)) {
-          response.setHeader("Access-Control-Allow-Origin", origin);
-        }
-      } else if (typeof options.origin === "string") {
-        response.setHeader("Access-Control-Allow-Origin", options.origin);
-      }
-    }
-
-    if (options.credentials) {
-      response.setHeader("Access-Control-Allow-Credentials", "true");
-    }
-
+    bucket.count++;
     next();
   };
 }
-
-// Pre-configured CORS middleware
-export const developmentCors = cors({
-  origin: true, // Allow any origin in development
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-});
-
-export const productionCors = cors({
-  origin: ["https://example.com", "https://app.example.com"],
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-});
 ```
 
-#### How It Works:
+The in-memory store is fine for a single process. For multiple instances, use Redis.
 
-1. **Preflight Handling**: Responds to OPTIONS requests with allowed methods and headers
-2. **Origin Control**: Validates requesting origins against allowed list
-3. **Header Management**: Configures which headers can be sent and exposed
-4. **Credential Support**: Enables cookies and authentication headers when needed
-5. **Cache Optimization**: Uses `Access-Control-Max-Age` to cache preflight responses
+### CORS
 
-#### Key Features:
-
-- **Flexible Origin Configuration**: Support for single origin, multiple origins, or wildcard (`true`)
-- **Preflight Optimization**: Reduces overhead by caching preflight responses
-- **Security Focused**: Restricts methods, headers, and credentials as needed
-- **Environment-Specific**: Different configurations for development vs production
-
-## Middleware Configuration
-
-### Global Middleware vs Route-Specific Middleware
-
-Fastay supports two types of middleware configuration:
-
-**1. Route-Specific Middleware (Recommended)**
-
-Configured in `src/middlewares/middleware.ts`:
+Fastay ships `enableCors` in `createApp`. Use it instead of writing your own CORS middleware:
 
 ```typescript
-// src/middlewares/middleware.ts
-import { createMiddleware } from "@syntay/fastay";
-import { logger } from "./logger";
-import { auth } from "./auth";
-import { cors } from "./cors";
-import { rateLimit } from "./rateLimit";
-
-export const middleware = createMiddleware({
-  // Apply to all routes
-  "*": [logger, cors],
-
-  // Apply to specific routes
-  "/api/auth/login": [rateLimit],
-  "/api/auth/register": [rateLimit],
-
-  // Apply multiple middlewares to a route
-  "/api/admin/*": [auth, adminOnly],
-
-  // Apply to nested routes
-  "/api/users": [auth],
-  "/api/users/*": [auth],
-
-  // Public routes (no auth required)
-  "/api/public/*": [],
-  "/api/health": [],
-});
-```
-
-**2. Global Middleware via Express Options**
-
-Configured in `src/index.ts`:
-
-```typescript
-// src/index.ts
-import { createApp } from "@syntay/fastay";
-import helmet from "helmet";
-import compression from "compression";
-
-void (async () => {
-  await createApp({
-    port: 5000,
-    apiDir: "./src/api",
-    baseRoute: "/api",
-    expressOptions: {
-      middlewares: [
-        // These run for EVERY request, before route-specific middleware
-        helmet(), // Security headers
-        compression(), // Response compression
-        express.json(), // JSON body parser
-        express.urlencoded({ extended: true }), // URL-encoded body parser
-      ],
-    },
-  });
-})();
-```
-
-### Middleware Execution Order
-
-Middleware executes in this specific order:
-
-1. **Global Express middlewares** (from `expressOptions`)
-2. **Route-specific Fastay middlewares** (from `middleware.ts`)
-3. **Route handler** (your `route.ts` file)
-
-Example with specific routes:
-
-```typescript
-export const middleware = createMiddleware({
-  "/api/orders": [
-    cors, // 1. First: Set CORS headers
-    logger, // 2. Second: Log the request
-    auth, // 3. Third: Check authentication
-    validateOrder, // 4. Fourth: Validate request data
-  ],
-});
-```
-
-## Advanced Middleware Patterns
-
-### Conditional Middleware
-
-```typescript
-// src/middlewares/conditionalAuth.ts
-import { Request, Response, Next } from "@syntay/fastay";
-
-export function optionalAuth(request: Request, response: Response, next: Next) {
-  // Try to authenticate if token exists
-  const authHeader = request.headers.authorization;
-
-  if (authHeader?.startsWith("Bearer ")) {
-    const token = authHeader.substring(7);
-
-    try {
-      const decoded = verifyJwtToken(token);
-      request.user = await database.users.findUnique({
-        where: { id: decoded.userId },
-      });
-    } catch (error) {
-      // Token is invalid, but that's OK for optional auth
-      console.debug("Optional auth failed:", error.message);
-    }
-  }
-
-  // Always continue (user may be undefined)
-  next();
-}
-```
-
-**Usage:**
-
-```typescript
-// Some endpoints work with or without authentication
-export const middleware = createMiddleware({
-  "/api/public-data": [optionalAuth],
-});
-
-// In route handler:
-export async function GET(request: Request) {
-  if (request.user) {
-    // Return personalized data for authenticated users
-    return { personalized: true, data: getPersonalizedData(request.user) };
-  } else {
-    // Return generic data for anonymous users
-    return { personalized: false, data: getGenericData() };
-  }
-}
-```
-
-### Request/Response Transformation Middleware
-
-```typescript
-// src/middlewares/transform.ts
-import { Request, Response, Next } from "@syntay/fastay";
-
-export function snakeToCamel(request: Request, response: Response, next: Next) {
-  // Transform request body keys from snake_case to camelCase
-  const originalJson = response.json;
-
-  response.json = function (data: any) {
-    if (data && typeof data === "object") {
-      data = transformKeys(data, (key) => {
-        return key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
-      });
-    }
-
-    return originalJson.call(this, data);
-  };
-
-  next();
-}
-
-// Helper function to recursively transform keys
-function transformKeys(obj: any, transform: (key: string) => string): any {
-  if (Array.isArray(obj)) {
-    return obj.map((item) => transformKeys(item, transform));
-  }
-
-  if (obj && typeof obj === "object") {
-    const result: any = {};
-
-    for (const [key, value] of Object.entries(obj)) {
-      const newKey = transform(key);
-      result[newKey] = transformKeys(value, transform);
-    }
-
-    return result;
-  }
-
-  return obj;
-}
-```
-
-### Performance Monitoring Middleware
-
-```typescript
-// src/middlewares/performance.ts
-import { Request, Response, Next } from "@syntay/fastay";
-import { performance } from "perf_hooks";
-
-export function performanceMonitor(
-  request: Request,
-  response: Response,
-  next: Next
-) {
-  const startTime = performance.now();
-
-  // Hook into response finish
-  response.on("finish", () => {
-    const duration = performance.now() - startTime;
-
-    // Log slow requests
-    if (duration > 1000) {
-      // 1 second
-      console.warn(
-        `Slow request detected: ${request.method} ${
-          request.path
-        } took ${duration.toFixed(2)}ms`
-      );
-    }
-
-    // Send metrics to monitoring service
-    sendMetrics({
-      method: request.method,
-      path: request.path,
-      statusCode: response.statusCode,
-      duration,
-      timestamp: new Date().toISOString(),
-    });
-  });
-
-  next();
-}
-```
-
-### Cache Middleware
-
-```typescript
-// src/middlewares/cache.ts
-import { Request, Response, Next } from "@syntay/fastay";
-
-// Simple in-memory cache (use Redis for production)
-const cache = new Map<string, { data: any; expiry: number }>();
-
-export function cacheMiddleware(options: {
-  ttl: number; // Time to live in milliseconds
-  keyGenerator?: (req: Request) => string;
-  skipCache?: (req: Request) => boolean;
-}) {
-  return async function (request: Request, response: Response, next: Next) {
-    // Only cache GET requests
-    if (request.method !== "GET") {
-      return next();
-    }
-
-    // Skip cache if configured
-    if (options.skipCache && options.skipCache(request)) {
-      return next();
-    }
-
-    // Generate cache key
-    const cacheKey = options.keyGenerator
-      ? options.keyGenerator(request)
-      : `${request.method}:${request.path}:${JSON.stringify(request.query)}`;
-
-    // Check cache
-    const cached = cache.get(cacheKey);
-
-    if (cached && cached.expiry > Date.now()) {
-      // Cache hit - return cached response
-      return response.json(cached.data);
-    }
-
-    // Cache miss - intercept the response
-    const originalJson = response.json;
-
-    response.json = function (data: any) {
-      // Store in cache
-      cache.set(cacheKey, {
-        data,
-        expiry: Date.now() + options.ttl,
-      });
-
-      // Clean old cache entries
-      cleanupCache();
-
-      return originalJson.call(this, data);
-    };
-
-    next();
-  };
-}
-
-function cleanupCache() {
-  const now = Date.now();
-
-  for (const [key, entry] of cache.entries()) {
-    if (entry.expiry < now) {
-      cache.delete(key);
-    }
-  }
-}
-
-// Usage
-export const shortCache = cacheMiddleware({
-  ttl: 60 * 1000, // 1 minute
-  skipCache: (req) => req.path.includes("/no-cache/"),
-});
-```
-
-## Error Handling in Middleware
-
-### Error-Handling Middleware
-
-Error-handling middleware has a different signature - it accepts four parameters:
-
-```typescript
-// src/middlewares/errorHandler.ts
-import { Request, Response, Next } from "@syntay/fastay";
-
-export async function errorHandler(
-  error: Error,
-  request: Request,
-  response: Response,
-  next: Next
-) {
-  console.error("Unhandled error:", {
-    message: error.message,
-    stack: error.stack,
-    path: request.path,
-    method: request.method,
-    timestamp: new Date().toISOString(),
-  });
-
-  // Handle different types of errors
-  if (error.name === "ValidationError") {
-    return response.status(400).json({
-      error: "Validation failed",
-      details: error.message,
-      code: "VALIDATION_ERROR",
-    });
-  }
-
-  if (error.name === "UnauthorizedError") {
-    return response.status(401).json({
-      error: "Authentication required",
-      code: "UNAUTHORIZED",
-    });
-  }
-
-  if (error.name === "ForbiddenError") {
-    return response.status(403).json({
-      error: "Insufficient permissions",
-      code: "FORBIDDEN",
-    });
-  }
-
-  if (error.name === "NotFoundError") {
-    return response.status(404).json({
-      error: "Resource not found",
-      code: "NOT_FOUND",
-    });
-  }
-
-  // Default to 500 Internal Server Error
-  const isProduction = process.env.NODE_ENV === "production";
-
-  response.status(500).json({
-    error: "Internal server error",
-    ...(isProduction ? {} : { message: error.message, stack: error.stack }),
-  });
-}
-```
-
-**Registering error-handling middleware:**
-
-```typescript
-// Error handlers should be registered globally in expressOptions
 await createApp({
-  expressOptions: {
-    middlewares: [
-      // Regular middlewares...
-    ],
-    errorHandler: errorHandler, // Register your error handler
+  enableCors: {
+    allowAnyOrigin: true,
+    credentials: false,
+    methods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+    headers: "Content-Type, Authorization",
   },
 });
 ```
 
-### Passing Errors to Error Handler
+If you need custom CORS behavior, write a middleware and register it in `src/middlewares/middleware.ts`. Do not use both `enableCors` and a custom CORS middleware; they will overlap.
 
-You can pass errors to the error-handling middleware using `next(error)`:
+## Global vs route-specific
 
-```typescript
-// In any middleware
-export async function auth(request: Request, response: Response, next: Next) {
-  try {
-    // Authentication logic...
-  } catch (error) {
-    // Pass error to error-handling middleware
-    next(error);
-  }
-}
-```
+Two ways to apply middleware:
 
-## Best Practices
-
-### Keep Middleware Focused
-
-Each middleware should have a single responsibility:
+**1. Route-specific (recommended)** in `src/middlewares/middleware.ts`:
 
 ```typescript
-// ✗ BAD: Multiple responsibilities
-export async function doEverything(
-  request: Request,
-  response: Response,
-  next: Next
-) {
-  // Authentication
-  // Logging
-  // Validation
-  // Rate limiting
-  // Compression
-  // etc.
-}
-
-// ✓ GOOD: Single responsibility
-export async function logger(request: Request, response: Response, next: Next) {
-  // Only logs
-  next();
-}
-
-export async function auth(request: Request, response: Response, next: Next) {
-  // Only authentication
-  next();
-}
-```
-
-### Handle Errors Properly
-
-Always handle errors in middleware and pass them along:
-
-```typescript
-export async function middleware(
-  request: Request,
-  response: Response,
-  next: Next
-) {
-  try {
-    // Your middleware logic
-    next();
-  } catch (error) {
-    // Don't swallow errors
-    next(error);
-  }
-}
-```
-
-### 3. Consider Performance
-
-Middleware adds overhead. Consider:
-
-- **Order matters**: Put frequently failing checks (like auth) early
-- **Skip when possible**: Use route-specific middleware instead of global
-- **Cache expensive operations**: Like JWT verification or database lookups
-- **Use async appropriately**: Only make middleware async if you need await
-
-### 4. Test Your Middleware
-
-Test middleware in isolation:
-
-```typescript
-// test/middlewares/auth.test.ts
-import { auth } from "../../src/middlewares/auth";
-
-describe("Auth Middleware", () => {
-  it("should allow requests with valid token", async () => {
-    const mockRequest = {
-      headers: { authorization: "Bearer valid-token" },
-    };
-    const mockResponse = { status: jest.fn(), json: jest.fn() };
-    const mockNext = jest.fn();
-
-    await auth(mockRequest, mockResponse, mockNext);
-
-    expect(mockNext).toHaveBeenCalled();
-  });
-
-  it("should reject requests without token", async () => {
-    const mockRequest = { headers: {} };
-    const mockResponse = {
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn(),
-    };
-    const mockNext = jest.fn();
-
-    await auth(mockRequest, mockResponse, mockNext);
-
-    expect(mockResponse.status).toHaveBeenCalledWith(401);
-    expect(mockNext).not.toHaveBeenCalled();
-  });
+export const middleware = createMiddleware({
+  "/api/hello": [logger],
+  "/api/admin/*": [auth],
+  "/api/users": [auth, logger],
 });
 ```
 
-### 5. Document Your Middleware
-
-Add JSDoc comments to your middleware:
+**2. Global Express middleware** in `expressOptions.middlewares`:
 
 ```typescript
-/**
- * Authentication middleware for Fastay
- *
- * @description
- * Verifies JWT tokens from the Authorization header and attaches
- * user data to the request object.
- *
- * @example
- * // Apply to routes in middleware.ts
- * export const middleware = createMiddleware({
- *   "/api/secure": [auth]
- * });
- *
- * @param {Request} request - Fastay request object
- * @param {Response} response - Fastay response object
- * @param {Next} next - Next middleware function
- * @throws {Error} If authentication fails
- */
-export async function auth(request: Request, response: Response, next: Next) {
-  // Implementation...
+await createApp({
+  expressOptions: {
+    middlewares: [helmet(), compression()],
+  },
+});
+```
+
+Global Express middleware runs after Fastay's built-in parsers and cookies, before the route-specific middleware. Use it for cross-cutting concerns that apply to every request (security headers, compression). Use route-specific middleware for auth and validation.
+
+## Method-specific middleware
+
+`createMiddleware` matches by path, not by method. A middleware registered on `"/api/users"` runs for `GET`, `POST`, and every other method. If a middleware only makes sense for one method, check `request.method` at the top:
+
+```typescript
+export function validateForPost(schema: z.ZodSchema) {
+  return async function (request: Request, response: Response, next: Next) {
+    if (request.method !== "POST") return next();
+    // validate...
+  };
 }
 ```
 
-## Common Issues and Solutions
+Method-in-key syntax (`"POST /api/users"`) is not supported. If you need it, register the middleware and check the method inside, as above.
 
-### Middleware Not Executing
+## Advanced patterns
 
-**Problem:** Your middleware isn't running for certain routes.
-
-**Solution:**
-
-- Check route patterns in `middleware.ts` (they're case-sensitive)
-- Verify middleware is registered in the correct order
-- Ensure you're not sending a response before middleware runs
-
-### Headers Already Sent
-
-**Problem:** You get "Cannot set headers after they are sent to the client" error.
-
-**Solution:**
-
-- Don't call `next()` after sending a response
-- Ensure only one middleware sends the final response
-- Use return statements after sending responses
+### Optional auth
 
 ```typescript
-// ❌ BAD: Sending response AND calling next()
-response.status(401).json({ error: "Unauthorized" });
-next(); // Error: Headers already sent
-
-// ✅ GOOD: Return after sending response
-response.status(401).json({ error: "Unauthorized" });
-return; // No next() call
+export async function optionalAuth(
+  request: Request,
+  response: Response,
+  next: Next,
+) {
+  const header = request.headers.authorization;
+  if (header?.startsWith("Bearer ")) {
+    try {
+      request.user = jwt.verify(header.slice(7), process.env.JWT_SECRET!);
+    } catch {
+      // invalid token; continue without a user
+    }
+  }
+  next();
+}
 ```
 
-### Async/Await Issues
+### Response transformation
 
-**Problem:** Middleware doesn't wait for async operations.
-
-**Solution:**
-
-- Make middleware async if it uses await
-- Handle promises properly
+Intercept `response.json` to transform the body before it is sent:
 
 ```typescript
-// ✗ BAD: Promise not awaited
-export function middleware(request: Request, response: Response, next: Next) {
-  database.query().then(() => {
-    next();
+export function snakeToCamel(request: Request, response: Response, next: Next) {
+  const originalJson = response.json;
+  response.json = function (data: any) {
+    return originalJson.call(this, transformKeys(data, camelCase));
+  };
+  next();
+}
+```
+
+This only affects responses sent via `response.json`. Responses returned from a handler go through the wrapper, not `response.json`. If you need to transform returned values, do it in the handler or wrap the return value yourself.
+
+### Timing and metrics
+
+```typescript
+export function metrics(request: Request, response: Response, next: Next) {
+  const startedAt = performance.now();
+  response.on("finish", () => {
+    const duration = performance.now() - startedAt;
+    if (duration > 1000) {
+      console.warn(`${request.method} ${request.path} took ${duration}ms`);
+    }
+    sendMetrics({ method: request.method, path: request.path, duration });
   });
-  // Execution continues immediately
+  next();
 }
+```
 
-// ✓ GOOD: Async/await
+### Cache
+
+```typescript
+const cache = new Map<string, { data: any; expiry: number }>();
+
+export function cache(options: { ttl: number }) {
+  return async function (request: Request, response: Response, next: Next) {
+    if (request.method !== "GET") return next();
+
+    const key = `${request.path}:${JSON.stringify(request.query)}`;
+    const hit = cache.get(key);
+
+    if (hit && hit.expiry > Date.now()) {
+      return response.json(hit.data);
+    }
+
+    const originalJson = response.json;
+    response.json = function (data: any) {
+      cache.set(key, { data, expiry: Date.now() + options.ttl });
+      return originalJson.call(this, data);
+    };
+    next();
+  };
+}
+```
+
+Like the transformation example, this intercepts `response.json`. Responses returned directly from a handler are not cached.
+
+## Error handling
+
+Fastay supports a single global error handler via `expressOptions.errorHandler`:
+
+```typescript
+await createApp({
+  expressOptions: {
+    errorHandler: (error, request, response, next) => {
+      console.error(error);
+      response.status(500).json({ error: error.message });
+    },
+  },
+});
+```
+
+Pass errors with `next(err)`:
+
+```typescript
+export async function auth(request: Request, response: Response, next: Next) {
+  try {
+    request.user = await verifyToken(request.headers.authorization);
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+```
+
+The `wrapMiddleware` wrapper catches thrown errors and forwards them with `next(err)`, unless the response has already started. If `res.headersSent` is true, the wrapper logs the error and returns without calling `next(err)`.
+
+Fastay does not ship error classes (`AppError`, `ValidationError`). Define your own and check `error.name` in the handler.
+
+## Development-only validation
+
+`createMiddleware` validates the source of each middleware in development. If a middleware neither calls `next()` nor returns, Fastay throws a `FastayMiddlewareError` at boot with the formatted source. This check is skipped in production, because bundlers minify middleware names and source inspection becomes unreliable.
+
+## Best practices
+
+### Keep middleware focused
+
+Each middleware should do one thing. A middleware that authenticates, logs, validates, and rate-limits is hard to test and reorder.
+
+```typescript
+// good
+export async function logger(request, response, next) {
+  /* only logs */ next();
+}
+export async function auth(request, response, next) {
+  /* only auth */ next();
+}
+```
+
+### Do not call next() after sending a response
+
+```typescript
+// wrong: sends twice
+response.status(401).json({ error: "Unauthorized" });
+next();
+
+// correct
+response.status(401).json({ error: "Unauthorized" });
+return;
+```
+
+### Handle errors
+
+```typescript
 export async function middleware(
   request: Request,
   response: Response,
-  next: Next
+  next: Next,
 ) {
+  try {
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+```
+
+### Consider performance
+
+- Put frequently failing checks (auth) before expensive ones (validation).
+- Use route-specific middleware instead of global when possible.
+- Cache expensive operations (JWT verification, database lookups) when they are repeated.
+
+### Test middleware in isolation
+
+```typescript
+import { auth } from "../src/middlewares/auth";
+
+it("allows requests with a valid token", async () => {
+  const request = { headers: { authorization: "Bearer valid" } };
+  const response = { status: jest.fn(), json: jest.fn() };
+  const next = jest.fn();
+
+  await auth(request as any, response as any, next);
+
+  expect(next).toHaveBeenCalled();
+});
+```
+
+### Document middleware
+
+```typescript
+/**
+ * Verifies the JWT in the Authorization header and attaches the user
+ * to request.user. Sends 401 if the token is missing or invalid.
+ */
+export async function auth(request: Request, response: Response, next: Next) {
+  // ...
+}
+```
+
+## Common issues
+
+### Middleware not running
+
+- Check the path pattern. Matching is exact by default.
+- Use `"/api/admin/*"` for prefix behavior.
+- Check the boot log. Fastay prints each registered middleware path.
+
+### Headers already sent
+
+- Do not call `next()` after sending a response.
+- Ensure only one middleware sends the final response.
+- Return after `response.json(...)`.
+
+### Async operations not awaited
+
+- Make the middleware `async` if it uses `await`.
+- Return the promise or await it.
+
+```typescript
+// wrong
+export function middleware(request, response, next) {
+  database.query().then(() => next());
+}
+
+// correct
+export async function middleware(request, response, next) {
   await database.query();
   next();
 }
 ```
 
-## Real-World Example: Complete Authentication Flow
+### `request.user` is undefined in the handler
 
-Here's a complete example of middleware for a real application:
+- The auth middleware must run before the handler. Check the path pattern.
+- The auth middleware must set `request.user` and call `next()`.
+- If the handler returns 401, the auth middleware responded and the chain stopped.
+
+## Full example
 
 ```typescript
 // src/middlewares/middleware.ts
@@ -1191,44 +622,34 @@ import { createMiddleware } from "@syntay/fastay";
 import { logger } from "./logger";
 import { auth, optionalAuth } from "./auth";
 import { rateLimit } from "./rateLimit";
-import { validateUser, validateLogin } from "./validate";
-import { cors } from "./cors";
+import { validate } from "./validate";
 
 export const middleware = createMiddleware({
-  // Global middlewares
-  "/": [
-    logger,
-    cors({
-      origin:
-        process.env.NODE_ENV === "production" ? ["https://example.com"] : true,
-      credentials: true,
-    }),
-  ],
+  // All /api routes
+  "/api/*": [logger],
 
-  // Public API endpoints
+  // Auth endpoints
   "/api/auth/login": [
-    rateLimit({ windowMs: 15 * 60 * 1000, maxRequests: 5 }),
-    validateLogin,
+    rateLimit({ windowMs: 15 * 60 * 1000, max: 5 }),
+    validate(loginSchema),
   ],
-
   "/api/auth/register": [
-    rateLimit({ windowMs: 60 * 60 * 1000, maxRequests: 3 }),
-    validateUser,
+    rateLimit({ windowMs: 60 * 60 * 1000, max: 3 }),
+    validate(userSchema),
   ],
 
   // Protected endpoints
   "/api/users": [auth],
-  "/api/users/": [auth],
-  "/api/posts": [optionalAuth], // Works with or without auth
-  "/api/posts/": [optionalAuth],
+  "/api/users/*": [auth],
+  "/api/posts": [optionalAuth],
+  "/api/posts/*": [optionalAuth],
 
-  // Admin-only endpoints
-  "/api/admin/": [auth, adminOnly],
+  // Admin
+  "/api/admin/*": [auth],
 
-  // Public endpoints (no auth needed)
-  "/api/public/": [],
+  // Public
   "/api/health": [],
 });
 ```
 
-This comprehensive middleware system gives you complete control over your request processing pipeline, allowing you to build secure, performant, and maintainable APIs with Fastay.
+This setup covers the common cases: a global logger for `/api/*`, rate limiting on auth endpoints, auth on protected routes, optional auth on posts, and an explicit empty list for public routes.

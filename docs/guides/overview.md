@@ -178,7 +178,7 @@ Each guide may require specific tools. Here's what you'll use across all guides:
 
 | Tool        | Purpose                     | Installation                                         |
 | ----------- | --------------------------- | ---------------------------------------------------- |
-| **Fastay**  | Project scaffolding         | `npm install @syntay/fastay-cli`                     |
+| **Fastay**  | Project scaffolding         | `npx fastay create-app`                              |
 | **Postman** | API testing                 | [Download](https://www.postman.com/downloads/)       |
 | **Docker**  | Containerization (optional) | [Install Guide](https://docs.docker.com/get-docker/) |
 | **Git**     | Version control             | Pre-installed on most systems                        |
@@ -234,18 +234,18 @@ class UserService {
 When you encounter issues:
 
 1. **Check the Fastay Documentation**: Often the quickest solution
-2. **Enable Debug Logging**: Set `DEBUG=fastay:*` environment variable
+2. **Watch the Boot Log**: Fastay logs `API directory`, `Base route`, `Loading Routes`, and `Total routes loaded: N`. If the count is `0`, routes were not found.
 3. **Review the Examples**: Compare with working code from the guides
 4. **Simplify the Problem**: Remove complexity to isolate the issue
 
 ### Common Beginner Challenges
 
-| Challenge                  | Solution                                                      |
-| -------------------------- | ------------------------------------------------------------- |
-| Routes not working         | Check file location and naming (`route.ts` in correct folder) |
-| TypeScript errors          | Ensure types are properly imported and defined                |
-| Middleware not executing   | Verify middleware is registered in `middleware.ts`            |
-| Database connection issues | Check environment variables and connection strings            |
+| Challenge                  | Solution                                                           |
+| -------------------------- | ------------------------------------------------------------------ |
+| Routes not working         | Check file location and naming (`route.ts` in correct folder)      |
+| TypeScript errors          | Ensure types are properly imported and defined                     |
+| Middleware not executing   | Verify middleware is registered in `src/middlewares/middleware.ts` |
+| Database connection issues | Check environment variables and connection strings                 |
 
 ## What's Next After These Guides
 
@@ -318,4 +318,4 @@ Begin with [Authentication Guide](./authentication.md) to secure your APIs immed
 
 Each guide is self-contained but builds on concepts from previous guides. We recommend following them in order for the best learning experience, but feel free to jump to what's most relevant to your current needs.
 
-> _**Remember:** The best way to learn is by building. As you work through these guides, apply what you learn to a personal project. This practical experience will solidify your understanding and give you a portfolio piece to showcase your skills._
+> _**Remember:** The best way to learn is by building. As you work through these guides, you'll apply what you learn to a personal project. This practical experience will solidify your understanding and give you a portfolio piece to showcase your skills._

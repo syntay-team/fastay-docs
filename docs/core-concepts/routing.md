@@ -4,672 +4,426 @@ title: "Routing"
 
 # Routing System
 
-Fastay's routing system is designed to be intuitive, powerful, and developer-friendly. It combines file-based routing with automatic route discovery to eliminate the boilerplate code typically associated with Express.js applications.
+Fastay uses file-based routing: the directory tree under `apiDir` defines the routes, and each `route.ts` file exports one function per HTTP method. There is no manual registration.
 
-### Introduction to Fastay Routing
+## Route files
 
-### What Makes Fastay Routing Different?
-
-Traditional Express.js routing requires manual route registration and configuration. Fastay simplifies this by using a **file-based routing system** where the file structure itself determines your API endpoints. This approach offers several advantages:
-
-- **Zero configuration**: Routes are auto-discovered based on your file structure
-- **Intuitive organization**: Your folder structure mirrors your API structure
-- **Automatic registration**: No need to manually import and register routes
-- **TypeScript ready**: Full TypeScript support out of the box
-
-### Basic Concepts
-
-#### File Structure Conventions
-
-In Fastay, your API routes live in the directory specified by `apiDir` in your main configuration (default: `./src/api`). Each subfolder becomes an endpoint, and the `route.ts` file inside defines the HTTP methods for that endpoint.
+Only files named `route.ts`, `route.js`, `route.mts`, or `route.mjs` are treated as routes. Other files in the same folder (helpers, types, JSON data) are ignored at boot, so route files can import them without side effects.
 
 ```
+
 src/
 ├── api/
-│   ├── hello/
-│   │   └── route.ts      # → /api/hello
-│   ├── users/
-│   │   └── route.ts      # → /api/users
-│   └── products/
-│       └── route.ts      # → /api/products
+│ ├── hello/
+│ │ └── route.ts # → /api/hello
+│ ├── users/
+│ │ └── route.ts # → /api/users
+│ └── products/
+│ └── route.ts # → /api/products
+
 ```
 
-#### Creating Your First Route
+A file named `helpers.ts` next to `route.ts` is **not** imported during boot. Only `route.*` files are loaded.
 
-Let's create a simple "hello world" endpoint to understand the basics:
+## First route
 
 ```typescript
 // src/api/hello/route.ts
 import { Request } from "@syntay/fastay";
 
-// GET /api/hello
 export async function GET() {
   return { message: "Hello World" };
 }
 
-// POST /api/hello
-export async function POST(req: Request) {
-  const data = await req.body;
-  return {
-    message: "Data received",
-    received: data,
-  };
+export async function POST(request: Request) {
+  const body = await request.body;
+  return { message: "Data received", received: body };
 }
 ```
 
-**What's happening here?**
+- `src/api/hello/route.ts` maps to `/api/hello`.
+- Each exported function handles one HTTP method.
+- `request.body` is a Promise; always `await` it.
+- The return value is serialized by the wrapper (see [Response Object](./response-object.md)).
 
-1. **File location**: The file is at `src/api/hello/route.ts`, so Fastay automatically registers it at `/api/hello`
-2. **Exported functions**: Each HTTP method is an exported async function
-3. **Request object**: The `req` parameter provides access to request data (body, params, query, etc.)
-4. **Return values**: You can return data directly, and Fastay handles the HTTP response
+`import { Request }` works at runtime because Fastay exports a value stub. `import type { Request }` is also accepted and preferred in TypeScript.
 
-### Route Structure
+## Nested routes
 
-#### Nested Routes
-
-You can create nested routes by creating subdirectories. This is perfect for organizing related endpoints:
-
-```
+```text
 src/api/
 ├── users/
-│   ├── route.ts          # /api/users - Main users endpoint
+│   ├── route.ts          # /api/users
 │   └── profile/
-│       └── route.ts      # /api/users/profile - User profiles
+│       └── route.ts      # /api/users/profile
 └── posts/
-    ├── route.ts          # /api/posts - Main posts endpoint
+    ├── route.ts          # /api/posts
     └── comments/
-        └── route.ts      # /api/posts/comments - Post comments
+        └── route.ts      # /api/posts/comments
 ```
 
-#### Dynamic Routes (Route Parameters)
+The folder structure is the URL structure. There is no separate route definition.
 
-Dynamic routes allow you to capture variable parts of the URL. In Fastay, you create dynamic routes using square brackets `[]` in folder names:
+## Dynamic routes
 
-```
+Use square brackets in the folder name:
+
+```text
 src/api/
 ├── users/
-│   ├── [id]/            # Dynamic route: /api/users/:id
-│   │   └── route.ts
-│   └── [id]/posts/      # Nested dynamic route: /api/users/:id/posts
-│       └── route.ts
+│   ├── [id]/
+│   │   └── route.ts      # /api/users/:id
+│   └── [id]/posts/
+│       └── route.ts      # /api/users/:id/posts
 ```
-
-**Example dynamic route:**
 
 ```typescript
 // src/api/users/[id]/route.ts
 import { Request } from "@syntay/fastay";
 
-// GET /api/users/:id
-export async function GET(req: Request) {
-  const { id } = req.params;
-
-  // Access the dynamic parameter
-  console.log(`Fetching user with ID: ${id}`);
-
-  // In a real application, you'd fetch from a database
-  return {
-    id: id,
-    name: "John Doe",
-    email: "john@example.com",
-  };
+export async function GET(request: Request) {
+  const { id } = request.params;
+  return { id };
 }
 ```
 
-**Key points about dynamic routes:**
+Parameter names are sanitized: `[user-id]` becomes `:user_id`, so the key is `request.params.user_id`. Only letters, digits, and underscores survive sanitization.
 
-- Parameters are accessed via `req.params`
-- Parameter names match the folder name (without brackets)
-- You can have multiple dynamic segments: `/api/users/[userId]/posts/[postId]`
+You can combine multiple dynamic segments: `[userId]/posts/[postId]`.
 
-### HTTP Methods
+## Catch-all routes
 
-Fastay supports all standard HTTP methods. Each method corresponds to an exported function in your `route.ts` file.
+Use `[...name]` to capture one or more segments:
 
-#### Complete HTTP Method Example
+```text
+src/api/files/[...path]/route.ts   # → /api/files/*path
+```
+
+```typescript
+// src/api/files/[...path]/route.ts
+import { Request } from "@syntay/fastay";
+
+export async function GET(request: Request) {
+  const segments = request.params.path.split("/");
+  return { segments };
+}
+```
+
+```
+GET /api/files/a/b/c
+→ request.params.path = "a/b/c"
+→ segments = ["a", "b", "c"]
+```
+
+Rules:
+
+- `[...name]` requires at least one segment. `/api/files` alone does not match; `/api/files/` matches with an empty string.
+- Optional catch-all (`[[...name]]`) is not supported natively. Use two route files if you need both `/files` and `/files/a/b`.
+
+The catch-all maps to `*path` in Express 5. In Express 4, it maps to `*` and the value is in `request.params[0]`. Fastay detects the Express version at boot.
+
+## HTTP methods
+
+Export one function per method:
 
 ```typescript
 // src/api/users/route.ts
 import { Request } from "@syntay/fastay";
 
-// GET /api/users - Retrieve resources
 export async function GET() {
-  // Typically used to fetch a list of resources
-  return {
-    users: [
-      { id: 1, name: "John Doe" },
-      { id: 2, name: "Jane Smith" },
-    ],
-  };
+  return { users: [{ id: 1, name: "John" }] };
 }
 
-// POST /api/users - Create a new resource
-export async function POST(req: Request) {
-  const userData = await req.body;
-
-  // Create user logic here (database insert, validation, etc.)
-  return {
-    message: "User created",
-    user: userData,
-  };
+export async function POST(request: Request) {
+  const body = await request.body;
+  return { status: 201, body: { user: body } };
 }
 
-// PUT /api/users - Update an entire resource
-export async function PUT(req: Request) {
-  const userData = await req.body;
-
-  // Replace entire resource
-  return {
-    message: "Users updated",
-    data: userData,
-  };
+export async function PUT(request: Request) {
+  const body = await request.body;
+  return { message: "Replaced", data: body };
 }
 
-// PATCH /api/users - Partially update a resource
-export async function PATCH(req: Request) {
-  const updates = await req.body;
-
-  // Apply partial updates
-  return {
-    message: "Users partially updated",
-    updates,
-  };
+export async function PATCH(request: Request) {
+  const updates = await request.body;
+  return { message: "Patched", updates };
 }
 
-// DELETE /api/users - Delete resources
 export async function DELETE() {
-  // Delete logic here
-  return {
-    message: "All users deleted",
-  };
-}
-
-// HEAD /api/users - Get headers only
-export async function HEAD() {
-  // HEAD requests typically return no body, just headers
-  return null;
-}
-
-// OPTIONS /api/users - CORS preflight requests
-export async function OPTIONS() {
-  // Return allowed methods for CORS
-  return {
-    headers: {
-      Allow: "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
-    },
-  };
+  return { message: "Deleted" };
 }
 ```
 
-**When to use each method:**
+Supported method exports: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`.
 
-- **GET**: Retrieve data (safe, idempotent)
-- **POST**: Create new resources (not idempotent)
-- **PUT**: Replace entire resource (idempotent)
-- **PATCH**: Apply partial updates (not idempotent)
-- **DELETE**: Remove resources (idempotent)
-- **HEAD**: Like GET but headers only
-- **OPTIONS**: CORS preflight requests
+### Handlers for every method
 
-### Working with Request Data
+Export `ALL` (or `ANY`) to handle any HTTP method. This is useful for webhooks, proxies, and generic OPTIONS handlers:
 
-#### Route Parameters
+```typescript
+// src/api/webhooks/route.ts
+import { Request } from "@syntay/fastay";
 
-As shown earlier, dynamic route parameters are accessed via `req.params`:
+export async function ALL(request: Request) {
+  const body = await request.body;
+  return { method: request.method, received: body };
+}
+```
+
+`ALL` maps to `router.all("/", handler)`. It runs after the per-method handlers, so if you export both `GET` and `ALL`, a GET request runs `GET` and does not fall through to `ALL`.
+
+### HEAD and OPTIONS
+
+If you do not export `HEAD`, Express answers `HEAD` requests automatically for routes that define `GET` (same headers, no body). If you do not export `OPTIONS`, Express answers with the allowed methods.
+
+## Request data
+
+### Route parameters
 
 ```typescript
 // src/api/users/[id]/route.ts
 import { Request } from "@syntay/fastay";
 
-export async function GET(req: Request) {
-  const { id } = req.params;
+export async function GET(request: Request) {
+  const { id } = request.params;
 
-  // Validate the ID
-  if (!id || !/^\d+$/.test(id)) {
-    return {
-      status: 400,
-      body: { error: "Invalid user ID format" },
-    };
+  if (!/^\d+$/.test(id)) {
+    return { status: 400, body: { error: "Invalid user ID" } };
   }
 
-  // Convert to number for database operations
-  const userId = parseInt(id);
-
-  // Fetch user from database
-  const user = await database.users.findUnique({
-    where: { id: userId },
-  });
-
+  const user = await database.users.findUnique({ where: { id: parseInt(id) } });
   if (!user) {
-    return {
-      status: 404,
-      body: { error: "User not found" },
-    };
+    return { status: 404, body: { error: "User not found" } };
   }
 
   return { user };
 }
 ```
 
-#### Query Parameters
-
-Query strings are accessed via `req.query`:
+### Query parameters
 
 ```typescript
-// src/api/users/route.ts
-import { Request } from "@syntay/fastay";
+// GET /api/users?role=admin&page=2&limit=10
+export async function GET(request: Request) {
+  const role = request.query.role as string | undefined;
+  const page = parseInt(request.query.page as string, 10) || 1;
+  const limit = parseInt(request.query.limit as string, 10) || 20;
 
-// Example URL: /api/users?name=John&role=admin&page=2&limit=10
-export async function GET(req: Request) {
-  // Destructure with default values
-  const {
-    name,
-    role,
-    page = "1",
-    limit = "20",
-    sort = "createdAt",
-    order = "desc",
-  } = req.query;
-
-  // Build filter object for database query
   const where: any = {};
-
-  // Add filters if provided
-  if (name) where.name = { contains: name };
   if (role) where.role = role;
 
-  // Parse pagination parameters
-  const pageNum = parseInt(page);
-  const limitNum = parseInt(limit);
-  const skip = (pageNum - 1) * limitNum;
-
-  // Build sorting
-  const orderBy: any = {};
-  orderBy[sort] = order;
-
-  // Execute database query with filters and pagination
   const [users, total] = await Promise.all([
     database.users.findMany({
       where,
-      skip,
-      take: limitNum,
-      orderBy,
+      skip: (page - 1) * limit,
+      take: limit,
     }),
     database.users.count({ where }),
   ]);
 
   return {
     users,
-    pagination: {
-      page: pageNum,
-      limit: limitNum,
-      total,
-      totalPages: Math.ceil(total / limitNum),
-    },
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
 }
 ```
 
-**Query parameter tips:**
+Query values are strings. Repeated keys become arrays (`?tag=a&tag=b` → `["a", "b"]`). Convert to numbers or booleans explicitly.
 
-- All query parameters are strings by default
-- Use default values for optional parameters
-- Convert to appropriate types (numbers, booleans) as needed
-- Consider using validation libraries like Zod for complex queries
-
-### Request Body
-
-Fastay provides several ways to access request body data depending on the content type:
-
-#### JSON Body (Most Common)
+### JSON body
 
 ```typescript
 // src/api/users/route.ts
 import { Request } from "@syntay/fastay";
 
-interface CreateUserDto {
+interface CreateUser {
   name: string;
   email: string;
   password: string;
   role?: string;
 }
 
-// POST /api/users
-export async function POST(req: Request) {
-  // Access JSON body
-  const userData: CreateUserDto = await req.body;
+export async function POST(request: Request) {
+  const data = (await request.body) as CreateUser;
 
-  // Basic validation
-  if (!userData.name || !userData.email || !userData.password) {
-    return {
-      status: 400,
-      body: {
-        error: "Missing required fields",
-        required: ["name", "email", "password"],
-      },
-    };
+  if (!data.name || !data.email || !data.password) {
+    return { status: 400, body: { error: "Missing required fields" } };
   }
 
-  // Email format validation
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(userData.email)) {
-    return {
-      status: 400,
-      body: { error: "Invalid email format" },
-    };
-  }
-
-  // Business logic (e.g., create user in database)
-  const newUser = await database.users.create({
+  const user = await database.users.create({
     data: {
-      name: userData.name,
-      email: userData.email,
-      passwordHash: hashPassword(userData.password),
-      role: userData.role || "user",
+      name: data.name,
+      email: data.email,
+      passwordHash: hashPassword(data.password),
+      role: data.role ?? "user",
     },
   });
 
-  // Return success response
-  return {
-    status: 201, // Created
-    body: {
-      message: "User created successfully",
-      user: newUser,
-    },
-  };
+  return { status: 201, body: { user } };
 }
 ```
 
-#### FormData Body (File Uploads)
+### FormData body
 
 ```typescript
 // src/api/upload/route.ts
 import { Request } from "@syntay/fastay";
 
-// POST /api/upload
-export async function POST(req: Request) {
-  // Access FormData
-  const formData = await req.formData();
+export async function POST(request: Request) {
+  const formData = await request.formData();
 
-  // Get individual fields
   const title = formData.get("title") as string;
-  const description = formData.get("description") as string;
-  const file = formData.get("file") as File;
-  const tags = formData.getAll("tags") as string[];
+  const file = formData.get("file") as FastayFile | null;
 
-  // Validation
   if (!title || !file) {
-    return {
-      status: 400,
-      body: { error: "Title and file are required" },
-    };
+    return { status: 400, body: { error: "Title and file are required" } };
   }
 
-  // Process the uploaded file
-  const fileName = `${Date.now()}-${file.name}`;
-  const filePath = `/uploads/${fileName}`;
-
-  // Save file (implementation depends on storage solution)
-  await saveFile(file, filePath);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  // save buffer...
 
   return {
-    message: "File uploaded successfully",
-    data: {
-      title,
-      description,
-      tags,
-      file: {
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        path: filePath,
-      },
-    },
+    message: "File uploaded",
+    file: { name: file.name, type: file.type, size: file.size },
   };
 }
 ```
 
-### Response Handling
+`FastayFile` has `name`, `type`, `size`, `buffer`, and `arrayBuffer()`. It has no filesystem `path`. Use `buffer` or `arrayBuffer()` to read the content.
 
-#### Simple Responses
+For multiple files with the same field name, use `formData.getAll("files")`.
 
-Fastay automatically handles common response types:
+## Response handling
+
+The wrapper in `router.ts` turns the return value into an HTTP response. See [Response Object](./response-object.md) for the full contract.
 
 ```typescript
-// Automatic JSON response (most common)
-export async function GET() {
-  return { message: "Hello World" };
-}
+// JSON (default)
+return { message: "Hello" };
 
-// String response
-export async function GET() {
-  return "Plain text response";
-}
+// String
+return "Hello";
 
-// Number response
-export async function GET() {
-  return 42; // Returns "42" with Content-Type: text/plain
-}
+// Number
+return 42;
 
-// Array response
-export async function GET() {
-  return [1, 2, 3, 4, 5];
-}
+// Array
+return [1, 2, 3];
 
-// Null/undefined response (204 No Content)
-export async function GET() {
-  return null; // Returns 204 No Content
-}
+// No content (204)
+return undefined;
+// or no return at all
+
+// null is a value, not "no content"
+return null; // 200 text/plain, body "null"
 ```
 
-### Advanced Response Configuration
-
-For more control, you can return a response object:
+For status, headers, cookies, redirect, file, stream, raw, and static responses, return a `FastayResponse` object:
 
 ```typescript
-export async function GET() {
-  return {
-    // HTTP status code
-    status: 200,
-
-    // Response body
-    body: {
-      success: true,
-      data: { id: 1, name: "John" },
-    },
-
-    // Custom headers
-    headers: {
-      "Content-Type": "application/json",
-      "X-Custom-Header": "custom-value",
-      "Cache-Control": "public, max-age=3600",
-    },
-
-    // Cookies to set
-    cookies: {
-      session_token: {
-        value: "encrypted-token-here",
-        options: {
-          httpOnly: true, // Not accessible via JavaScript
-          secure: process.env.NODE_ENV === "production", // HTTPS only in production
-          sameSite: "strict", // CSRF protection
-          maxAge: 24 * 60 * 60 * 1000, // 24 hours
-        },
-      },
-    },
-  };
-}
+return {
+  status: 201,
+  body: { user },
+  headers: { Location: `/api/users/${user.id}` },
+};
 ```
 
-### Special Response Types
+## Common response types
 
-#### File Download
+### File download
 
 ```typescript
-// src/api/reports/[id]/download/route.ts
-import { Request } from "@syntay/fastay";
-import fs from "fs";
 import path from "path";
+import fs from "fs";
 
-// GET /api/reports/:id/download
-export async function GET(req: Request) {
-  const { id } = req.params;
-
-  // Generate or fetch report
-  const reportPath = path.join(process.cwd(), "reports", `${id}.pdf`);
+export async function GET(request: Request) {
+  const reportPath = path.join(
+    process.cwd(),
+    "reports",
+    `${request.params.id}.pdf`,
+  );
 
   if (!fs.existsSync(reportPath)) {
-    return {
-      status: 404,
-      body: { error: "Report not found" },
-    };
+    return { status: 404, body: { error: "Report not found" } };
   }
 
-  // Trigger file download
   return {
     file: {
       path: reportPath,
-      downloadName: `report-${id}-${Date.now()}.pdf`,
-      contentType: "application/pdf",
+      filename: `report-${request.params.id}.pdf`,
     },
   };
 }
 ```
 
-#### Stream Response
+`file` uses `res.download`. `filename` sets the `Content-Disposition` filename. There is no `contentType` field on `file`; set a `Content-Type` header if needed, or use `static`.
+
+### Stream
 
 ```typescript
-// src/api/videos/[id]/stream/route.ts
-import { Request } from "@syntay/fastay";
 import fs from "fs";
 import path from "path";
 
-// GET /api/videos/:id/stream
-export async function GET(req: Request) {
-  const { id } = req.params;
-  const videoPath = path.join(process.cwd(), "videos", `${id}.mp4`);
-
-  if (!fs.existsSync(videoPath)) {
-    return {
-      status: 404,
-      body: { error: "Video not found" },
-    };
-  }
-
+export async function GET(request: Request) {
+  const videoPath = path.join(
+    process.cwd(),
+    "videos",
+    `${request.params.id}.mp4`,
+  );
   const stats = fs.statSync(videoPath);
 
   return {
     stream: fs.createReadStream(videoPath),
     headers: {
       "Content-Type": "video/mp4",
-      "Content-Length": stats.size,
-      "Accept-Ranges": "bytes", // Enable byte-range requests
-      "Cache-Control": "public, max-age=31536000", // 1 year cache
+      "Content-Length": stats.size.toString(),
     },
   };
 }
 ```
 
-#### Redirect Response
+Fastay attaches an `error` listener to the stream and forwards errors to the error handler.
+
+### Redirect
 
 ```typescript
-// Temporary redirect (302)
-export async function GET() {
-  return {
-    redirect: "/new-location",
-    status: 302,
-  };
-}
-
-// Permanent redirect (301)
-export async function GET() {
-  return {
-    redirect: "https://new-domain.com/api/v2",
-    status: 301,
-  };
-}
+return { redirect: "/new-location", status: 302 };
 ```
 
-### Error Handling
+`status` defaults to `302` when `redirect` is set.
 
-#### Route-Level Error Handling
+## Error handling
+
+### Route-level
 
 ```typescript
-// src/api/users/[id]/route.ts
-import { Request } from "@syntay/fastay";
-
-export async function GET(req: Request) {
+export async function GET(request: Request) {
   try {
-    const { id } = req.params;
-
-    // Input validation
-    if (!id || isNaN(parseInt(id))) {
-      return {
-        status: 400,
-        body: { error: "Invalid user ID" },
-      };
-    }
-
-    // Database operation
     const user = await database.users.findUnique({
-      where: { id: parseInt(id) },
+      where: { id: parseInt(request.params.id) },
     });
-
-    // Resource not found
-    if (!user) {
-      return {
-        status: 404,
-        body: { error: "User not found" },
-      };
-    }
-
-    // Authorization check
-    if (user.role === "admin" && !req.user.isAdmin) {
-      return {
-        status: 403,
-        body: { error: "Insufficient permissions" },
-      };
-    }
-
+    if (!user) return { status: 404, body: { error: "User not found" } };
     return { user };
   } catch (error) {
     console.error("Error fetching user:", error);
-
-    // Handle specific database errors
-    if (error.code === "P2025") {
-      return {
-        status: 404,
-        body: { error: "User not found" },
-      };
-    }
-
-    // Rate limiting errors
-    if (error.message.includes("rate limit")) {
-      return {
-        status: 429,
-        body: {
-          error: "Too many requests",
-          retryAfter: 60,
-        },
-      };
-    }
-
-    // Generic server error (don't expose details in production)
-    return {
-      status: 500,
-      body: {
-        error: "Internal server error",
-        referenceId: generateErrorId(), // For tracking in logs
-      },
-    };
+    return { status: 500, body: { error: "Internal server error" } };
   }
 }
 ```
 
-#### Custom Error Classes
+### Throwing errors
 
-For better error handling across your application, consider creating custom error classes:
+Throw from a handler to hand control to the global error handler:
+
+```typescript
+export async function POST(request: Request) {
+  const data = await request.body;
+  if (!data.email) {
+    throw new ValidationError("Email is required");
+  }
+  return { user: await createUser(data) };
+}
+```
 
 ```typescript
 // src/utils/errors.ts
@@ -678,7 +432,7 @@ export class AppError extends Error {
     public statusCode: number,
     public code: string,
     message: string,
-    public details?: any
+    public details?: any,
   ) {
     super(message);
     this.name = "AppError";
@@ -690,318 +444,125 @@ export class ValidationError extends AppError {
     super(400, "VALIDATION_ERROR", message, details);
   }
 }
-
-export class NotFoundError extends AppError {
-  constructor(resource: string, id?: string | number) {
-    super(
-      404,
-      "NOT_FOUND",
-      `${resource}${id ? ` with ID ${id}` : ""} not found`
-    );
-  }
-}
-
-// Usage in routes
-import { Request } from "@syntay/fastay";
-import { ValidationError, NotFoundError } from "../utils/errors";
-
-export async function POST(req: Request) {
-  const data = await req.body;
-
-  // Throw custom errors
-  if (!data.email) {
-    throw new ValidationError("Email is required");
-  }
-
-  const user = await findUserByEmail(data.email);
-  if (!user) {
-    throw new NotFoundError("User", data.email);
-  }
-
-  return { user };
-}
 ```
 
-**Note**: When you throw errors in Fastay routes, they're automatically caught and converted to appropriate HTTP responses.
+Fastay's wrapper catches thrown errors and calls `next(err)`. The global error handler (`expressOptions.errorHandler`) or the default one responds. If the response has already started (`res.headersSent`), the wrapper logs the error and returns without calling `next(err)`.
 
-### Best Practices
+Fastay does not ship `AppError` or `ValidationError`. Define your own or use a library.
 
-#### 1. Route Organization
+## Best practices
 
-Organize your routes logically based on resources:
+### Organize by resource
 
-```
+```text
 src/api/
-├── auth/                    # Authentication endpoints
-│   ├── login/
-│   │   └── route.ts
-│   ├── register/
-│   │   └── route.ts
-│   └── logout/
-│       └── route.ts
-├── users/                   # User management
-│   ├── route.ts            # GET/POST for user collection
-│   ├── [id]/               # Individual user operations
-│   │   └── route.ts
-│   └── [id]/posts/         # User's posts
-│       └── route.ts
-├── posts/                   # Blog posts
+├── auth/
+│   ├── login/route.ts
+│   ├── register/route.ts
+│   └── logout/route.ts
+├── users/
+│   ├── route.ts
+│   ├── [id]/route.ts
+│   └── [id]/posts/route.ts
+├── posts/
 │   ├── route.ts
 │   └── [id]/
 │       ├── route.ts
-│       └── comments/
-│           └── route.ts
-└── admin/                   # Admin endpoints
-    ├── users/
-    │   └── route.ts
-    └── analytics/
-        └── route.ts
+│       └── comments/route.ts
+└── admin/
+    ├── users/route.ts
+    └── analytics/route.ts
 ```
 
-#### 2. Consistent Response Format
-
-Create utility functions for consistent responses:
+### Consistent response shape
 
 ```typescript
 // src/utils/response.ts
-export interface ApiResponse<T = any> {
-  success: boolean;
-  data?: T;
-  error?: {
-    code: string;
-    message: string;
-    details?: any;
-  };
-  meta?: {
-    timestamp: string;
-    version: string;
-    pagination?: {
-      page: number;
-      limit: number;
-      total: number;
-      totalPages: number;
-    };
-  };
+export function success<T>(data: T, meta?: Record<string, any>) {
+  return { success: true, data, meta };
 }
 
-export function successResponse<T>(
-  data: T,
-  meta?: ApiResponse["meta"]
-): ApiResponse<T> {
-  return {
-    success: true,
-    data,
-    meta: {
-      timestamp: new Date().toISOString(),
-      version: "1.0",
-      ...meta,
-    },
-  };
-}
-
-export function errorResponse(
-  code: string,
-  message: string,
-  details?: any
-): ApiResponse {
-  return {
-    success: false,
-    error: {
-      code,
-      message,
-      details,
-    },
-    meta: {
-      timestamp: new Date().toISOString(),
-      version: "1.0",
-    },
-  };
-}
-
-// Usage in routes
-export async function GET(req: Request) {
-  try {
-    const users = await database.users.findMany();
-    return successResponse(users);
-  } catch (error) {
-    return errorResponse("DATABASE_ERROR", "Failed to fetch users");
-  }
+export function failure(code: string, message: string, details?: any) {
+  return { success: false, error: { code, message, details } };
 }
 ```
 
-#### 3. Input Validation
+### Validate input
 
-Always validate incoming data:
+Fastay does not validate bodies or queries. Use Zod, Valibot, or Yup inside the handler, or write a Fastay middleware that runs only on the relevant method (see [Middleware API](./middleware-api.md)).
 
 ```typescript
-// src/utils/validation.ts
 import { z } from "zod";
 
-export const createUserSchema = z.object({
-  name: z.string().min(2).max(100),
+const CreateUser = z.object({
+  name: z.string().min(2),
   email: z.string().email(),
-  password: z.string().min(8).regex(/[A-Z]/).regex(/[a-z]/).regex(/[0-9]/),
-  role: z.enum(["user", "admin", "moderator"]).default("user"),
+  password: z.string().min(8),
 });
 
-// Usage in route
-export async function POST(req: Request) {
-  try {
-    const userData = createUserSchema.parse(await req.body);
-    // Process validated data...
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return {
-        status: 400,
-        body: {
-          error: "Validation failed",
-          details: error.errors,
-        },
-      };
-    }
-    throw error;
-  }
-}
-```
-
-#### 4. Security Considerations
-
-- **Always validate and sanitize input**
-- **Use HTTPS in production** (`secure: true` for cookies)
-- **Implement rate limiting** for public endpoints
-- **Use appropriate CORS settings** (see middleware documentation)
-- **Never expose sensitive information** in error responses in production
-
-#### 5. Performance Tips
-
-- **Use pagination** for large datasets
-- **Implement caching** where appropriate
-- **Stream large files** instead of loading them into memory
-- **Use database indexes** for frequently queried fields
-- **Consider async processing** for long-running operations (return 202 Accepted)
-
-### Common Patterns
-
-#### CRUD Operations
-
-Here's a complete CRUD implementation for a resource:
-
-```typescript
-// src/api/products/route.ts
-import { Request } from "@syntay/fastay";
-
-// GET /api/products - List products with pagination
-export async function GET(req: Request) {
-  const { page = "1", limit = "20", search } = req.query;
-
-  const products = await database.products.findMany({
-    skip: (parseInt(page) - 1) * parseInt(limit),
-    take: parseInt(limit),
-    where: search
-      ? {
-          OR: [
-            { name: { contains: search } },
-            { description: { contains: search } },
-          ],
-        }
-      : undefined,
-  });
-
-  return { products };
-}
-
-// POST /api/products - Create product
-export async function POST(req: Request) {
-  const productData = await req.body;
-
-  const product = await database.products.create({
-    data: productData,
-  });
-
-  return {
-    status: 201,
-    body: {
-      message: "Product created",
-      product,
-    },
-  };
-}
-
-// PUT /api/products - Update multiple products
-export async function PUT(req: Request) {
-  const { updates } = await req.body;
-
-  // Bulk update logic
-  return {
-    message: "Products updated",
-  };
-}
-```
-
-#### Nested Resources
-
-```typescript
-// src/api/users/[userId]/posts/route.ts
-import { Request } from "@syntay/fastay";
-
-// GET /api/users/:userId/posts
-export async function GET(req: Request) {
-  const { userId } = req.params;
-
-  // Verify user exists
-  const userExists = await database.users.findUnique({
-    where: { id: parseInt(userId) },
-  });
-
-  if (!userExists) {
+export async function POST(request: Request) {
+  const result = CreateUser.safeParse(await request.body);
+  if (!result.success) {
     return {
-      status: 404,
-      body: { error: "User not found" },
+      status: 400,
+      body: { error: "Validation failed", details: result.error.issues },
     };
   }
-
-  const posts = await database.posts.findMany({
-    where: { authorId: parseInt(userId) },
-  });
-
-  return { posts };
+  // result.data is typed and coerced
+  return { user: await createUser(result.data) };
 }
 ```
 
-### Troubleshooting
+### Security
 
-### Common Issues
+- Validate and sanitize input.
+- Use HTTPS in production; set `secure: true` on cookies.
+- Add rate limiting on public endpoints.
+- Configure CORS explicitly (`enableCors`).
+- Do not expose internal error details in production.
 
-1. **Route not found**
+### Performance
 
-   - Check file location matches expected URL
-   - Ensure file is named `route.ts` (not `routes.ts` or `index.ts`)
-   - Verify `apiDir` configuration in `src/index.ts`
+- Paginate list endpoints.
+- Stream large files instead of buffering.
+- Index frequently filtered database fields.
+- Return `202 Accepted` for long-running work and process asynchronously.
 
-2. **TypeScript errors**
+## Development vs production
 
-   - Ensure you have `@syntay/fastay` types installed
-   - Check TypeScript configuration includes the API directory
+In development (`mode: "dev"` or `NODE_ENV !== "production"`), routes are loaded from `src/api` and TypeScript files are executed directly. In production, they are loaded from `dist/api`, which `fastay build` produces.
 
-3. **Request/Response issues**
+The `fastay build` CLI rewrites `apiDir: "./src/X"` to `apiDir: "./dist/X"` in the compiled `index.js`, so a custom `apiDir` (for example `./src/routes`) keeps working in production without changes to the source.
 
-   - Use `await req.body` for JSON/form data
-   - Check Content-Type headers match expected format
-   - Validate input data before processing
+## Troubleshooting
 
-4. **Performance problems**
-   - Implement pagination for list endpoints
-   - Add database indexes for frequently filtered fields
-   - Consider caching for expensive operations
+**Route not found**
 
-### Next Steps
+- The file must be named `route.ts`, `route.js`, `route.mts`, or `route.mjs`. `index.ts` and `routes.ts` are not routes.
+- The file must be inside `apiDir`.
+- Check the boot log: each route is printed as `[METHOD] /api/path`.
 
-Now that you understand routing in Fastay, you might want to explore:
+**Catch-all not matching**
 
-- **[Middleware](./middleware.md)**: Add authentication, logging, and validation
-- **[Error Handling](./error-handling.md)**: Global error handling and custom error pages
-- **[File Uploads](../recipes/file-upload.md)**: Advanced file handling and storage
-- **[WebSockets](../recipes/real-time.md)**: Real-time communication
-- **[Database Integration](../guides/database-integration.md)**: Connecting to PostgreSQL, MongoDB, etc.
+- `[...path]` requires at least one segment. `/api/files` does not match; `/api/files/` does.
+- The value is in `request.params.path`. In Express 4 it is in `request.params[0]`.
 
-Fastay's routing system is designed to be simple yet powerful, allowing you to focus on building your API logic rather than configuration boilerplate. As you build more complex applications, you'll appreciate how the file-based structure keeps your code organized and maintainable.
+**`request.body` is undefined**
+
+- `request.body` is a Promise. Use `await request.body`.
+- The `Content-Type` must be `application/json` for JSON bodies. Fastay parses it automatically.
+
+**JSON import fails in dev**
+
+- Node 22 requires `import data from "./data.json" with { type: "json" }`. The `fastay build` CLI adds the attribute in `dist/`, but in dev the source must include it.
+
+**Custom `apiDir` ignored in production**
+
+- `fastay build` rewrites `./src/X` to `./dist/X`. If you pass an absolute path or a path outside `src/`, the rewrite is skipped and the path is used as-is.
+
+## See Also
+
+- [Middleware](./middleware-api.md)
+- [Request Object](./request-object.md)
+- [Response Object](./response-object.md)
+- [createApp](./create-app.md)

@@ -341,6 +341,8 @@ export function requireRole(allowedRoles: string[]) {
 }
 ```
 
+Note that the `declare module "@syntay/fastay"` augmentation extends Fastay's `Request` with the `user` field used by this guide. Fastay's built-in `Request` already includes `user?: any`, `session`, `authInfo`, `file`, and `files` for common middleware, so the augmentation here is just to give `user` a stricter shape.
+
 ### Step 5: Using the Middleware
 
 Configure which routes need authentication:
@@ -359,9 +361,11 @@ export const middleware = createMiddleware({
   // Protected routes
   "/api/profile": [authMiddleware],
   "/api/dashboard": [authMiddleware],
-  "/api/admin/": [authMiddleware, requireRole(["admin"])],
+  "/api/admin/*": [authMiddleware, requireRole(["admin"])],
 });
 ```
+
+The wildcard `*` must be at the end of the route path. `"/api/admin/*"` is valid, but `"/api/*/admin"` throws at boot. Paths ending with `/` (like `"/api/auth/"`) are normalized by Fastay by stripping the trailing slash before matching. Also, in development Fastay validates each middleware at load time and throws a `FastayMiddlewareError` if a middleware neither calls `next()` nor returns a value.
 
 ### Step 6: Testing Your Authentication
 
@@ -430,14 +434,13 @@ Here's what each package does:
 
 ```prisma
 // prisma/schema.prisma
-// prisma/schema.prisma
 generator client {
   provider = "prisma-client-js"
   output   = "../src/generated/prisma"
 }
 
 datasource db {
-  provider = "sqlite" // or mysql, sqlite, etc.
+  provider = "sqlite" // or mysql, postgresql, etc.
 }
 
 model User {
@@ -476,11 +479,12 @@ export { prisma };
 ```
 
 A `.env` file should be created with the following value:
-.env
 
 ```env
-DATABASE_URL="file:./dev.db
+DATABASE_URL="file:./dev.db"
 ```
+
+Note: depending on how Prisma resolves the SQLite path in your setup, you may need `file:../dev.db` (relative to `prisma/schema.prisma`) instead of `file:./dev.db`. Prisma interprets relative paths in `DATABASE_URL` from the schema location.
 
 ### **Create and Apply Your First Migration**
 
@@ -977,23 +981,23 @@ export function rateLimit(maxAttempts = 5, windowMs = 15 * 60 * 1000) {
 
 ### 5. CORS Configuration
 
-Configure CORS properly for your frontend:
+Configure CORS properly for your frontend. Note that in Fastay, `enableCors` is a top-level option of `createApp`, not part of `expressOptions`:
 
 ```typescript
 // src/index.ts
 await createApp({
   // ... other config
-  expressOptions: {
-    enableCors: {
-      allowAnyOrigin: process.env.NODE_ENV === "development",
-      cookieOrigins: ["https://your-frontend.com"],
-      credentials: true,
-      methods: "GET,POST,PUT,DELETE",
-      headers: "Content-Type, Authorization",
-    },
+  enableCors: {
+    allowAnyOrigin: process.env.NODE_ENV === "development",
+    cookieOrigins: ["https://your-frontend.com"],
+    credentials: true,
+    methods: "GET,POST,PUT,DELETE",
+    headers: "Content-Type, Authorization",
   },
 });
 ```
+
+When `credentials: true`, the request `Origin` must appear in `cookieOrigins`; otherwise no origin is echoed back and the browser blocks the response.
 
 ## Part 5: Testing Authentication
 
@@ -1002,15 +1006,23 @@ Testing is crucial for authentication. Here's a simple test pattern:
 ```typescript
 // tests/auth.test.ts
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { createTestApp } from "./test-utils";
+import { createApp } from "@syntay/fastay";
+import request from "supertest";
+import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/database";
 
 describe("Authentication", () => {
-  let testApp: any;
+  let app: any;
   let authToken: string;
 
   beforeAll(async () => {
-    testApp = await createTestApp();
+    const result = await createApp({
+      apiDir: "./src/api",
+      baseRoute: "/api",
+      port: 0,
+      mode: "test",
+    });
+    app = result.app;
 
     // Create test user
     await prisma.user.create({
@@ -1027,7 +1039,7 @@ describe("Authentication", () => {
   });
 
   it("should login with valid credentials", async () => {
-    const response = await testApp.post("/api/auth/login").send({
+    const response = await request(app).post("/api/auth/login").send({
       email: "test@example.com",
       password: "test123",
     });
@@ -1038,7 +1050,7 @@ describe("Authentication", () => {
   });
 
   it("should access protected route with token", async () => {
-    const response = await testApp
+    const response = await request(app)
       .get("/api/profile")
       .set("Authorization", `Bearer ${authToken}`);
 
@@ -1047,11 +1059,13 @@ describe("Authentication", () => {
   });
 
   it("should reject request without token", async () => {
-    const response = await testApp.get("/api/profile");
+    const response = await request(app).get("/api/profile");
     expect(response.status).toBe(401);
   });
 });
 ```
+
+`mode: "test"` skips `server.listen`, so `createApp` resolves immediately with the Express app ready for `supertest`. The original `createTestApp` helper is replaced here by a direct `createApp` call.
 
 ## Common Questions & Answers
 

@@ -34,7 +34,7 @@ cd my-api
 npm install
 
 # Start the development server
-npm run dev:watch
+npm run dev:watch
 ```
 
 The CLI will prompt you for several options:
@@ -45,8 +45,6 @@ The CLI will prompt you for several options:
    - Select 'None' if you plan to use your own database library
 3. **Additional Features**: Optional production features
    - Environment variables configuration
-     <!-- - DD00G setup -->
-     <!-- - Docker file -->
 
 The CLI will automatically:
 
@@ -109,29 +107,39 @@ import { createApp } from "@syntay/fastay";
 
 void (async () => {
   await createApp({
+    // Application mode
+    // Default: "dev"
+    mode: "dev",
+
     // Server port (optional)
     // Default: 5000
     port: 5000,
 
     // Routes directory (optional)
-    // Default: "./src/api"
+    // Default: "./src/api" in dev, "./dist/api" in prod
     apiDir: "./src/api",
 
     // Base route prefix (optional)
     // Default: "/api"
     baseRoute: "/api",
 
+    // Built-in CORS configuration (optional)
+    enableCors: {
+      allowAnyOrigin: true,
+      credentials: true,
+    },
+
     // Additional Express options (optional)
     expressOptions: {
-      // Enable CORS for development
-      enableCors: {
-        allowAnyOrigin: true,
-        credentials: true,
-      },
+      jsonOptions: { limit: "1mb" },
+      trustProxy: true,
+      locals: { appName: "Fastay", version: "1.0.0" },
     },
   });
 })();
 ```
+
+`createApp` returns `{ app, server }`, which is useful when you need the raw Express instance or the underlying HTTP server, for example in tests or custom startup logic.
 
 ### Framework Configuration (fastay.config.json)
 
@@ -140,7 +148,6 @@ The `fastay.config.json` file defines how Fastay builds and organizes your appli
 ```json
 {
   "outDir": "dist",
-  "routesDir": "src/api",
   "compiler": {
     "target": "es2020",
     "treeShaking": true,
@@ -152,12 +159,6 @@ The `fastay.config.json` file defines how Fastay builds and organizes your appli
 `outDir`
 Defines where the compiled application will be generated.
 
-`routesDir`
-Specifies the directory used for file-based routing.
-
-`compiler`
-Controls how Fastay compiles the project internally, including:
-
 `compiler`
 Controls how Fastay compiles the project internally, including:
 
@@ -166,6 +167,8 @@ Controls how Fastay compiles the project internally, including:
 - Tree-shaking behavior
 
 - Output cleanliness (comments, metadata)
+
+The routes directory is not read from this file. It is controlled by the `apiDir` option passed to `createApp`.
 
 ### Environment Variables
 
@@ -215,27 +218,27 @@ Open the file and add the basic HTTP methods:
 
 ```typescript
 // src/api/hello/route.ts
-import { Request } from '@syntay/fastay';
+import { Request } from "@syntay/fastay";
 
 // GET /api/hello
 export async function GET() {
   return {
-    message: 'Hello from Fastay!',
+    message: "Hello from Fastay!",
     timestamp: new Date().toISOString(),
-    version: '1.0.0'
+    version: "1.0.0",
   };
 }
 
 // POST /api/hello
-export asyncfunction POST(req: Request) {
+export async function POST(req: Request) {
   const body = await req.body;
 
   return {
     status: 201,
     body: {
-      message: 'Data received successfully!',
-      received: body
-    }
+      message: "Data received successfully!",
+      received: body,
+    },
   };
 }
 
@@ -244,15 +247,15 @@ export async function PUT(req: Request) {
   const body = await req.body;
 
   return {
-    message: 'Resource updated successfully!',
-    data: body
+    message: "Resource updated successfully!",
+    data: body,
   };
 }
 
 // DELETE /api/hello
 export async function DELETE(req: Request) {
   return {
-    message: 'Resource deleted successfully!'
+    message: "Resource deleted successfully!",
   };
 }
 
@@ -261,11 +264,13 @@ export async function PATCH(req: Request) {
   const body = await req.body;
 
   return {
-    message: 'Resource partially updated!',
-    updates: body
+    message: "Resource partially updated!",
+    updates: body,
   };
 }
 ```
+
+A handler that returns `undefined` (or simply `return;`) produces a `204 No Content` response. Exports named `ALL` or `ANY` are mapped to `router.all` and receive every HTTP method. A `default` export is treated as a GET handler.
 
 #### Step 3: Test Your API
 
@@ -285,9 +290,11 @@ curl http://localhost:5000/api/hello
 # Test the POST endpoint
 curl -X POST \
   -H "Content-Type: application/json" \
-  -d {"name": "John","email":"john@example.com"}' \
+  -d '{"name": "John","email":"john@example.com"}' \
   http://localhost:5000/api/hello
 ```
+
+Fastay also exposes a health check endpoint automatically at `${baseRoute}/health`, which returns `{"ok":true}`.
 
 ### Exploring Advanced Routing
 
@@ -315,6 +322,8 @@ export async function GET(req: Request) {
   };
 }
 ```
+
+Fastay also supports catch-all segments with `[...name]`, which map to `*name` in Express. Parameter names are sanitized, so `[user-id]` becomes `:user_id`.
 
 ### Nested Routes
 
@@ -372,11 +381,11 @@ export async function logger(
 
 #### Step 2: Configure Middleware For Routes
 
-Update the middleware configuration in `src/middlewares/middleware.ts:
+Update the middleware configuration in `src/middlewares/middleware.ts`:
 
 ```typescript
 // src/middlewares/middleware.ts
-import { createMiddleware } from "@syntay/Removed duplicate codefastay";
+import { createMiddleware } from "@syntay/fastay";
 import { logger } from "./logger";
 
 export const middleware = createMiddleware({
@@ -390,6 +399,8 @@ export const middleware = createMiddleware({
   "/api/users": [logger, auth], // Both logger and auth middlewares
 });
 ```
+
+The wildcard `*` is only supported at the end of a route (for example, `/api/admin/*`). Using it elsewhere throws at boot. The file is auto-discovered by Fastay: `src/middlewares/middleware.ts` in development, `dist/middlewares/middleware.js` in production. In development, Fastay validates each middleware at load time and throws a `FastayMiddlewareError` if a middleware neither calls `next()` nor returns a value, which prevents the request pipeline from silently stalling.
 
 ### Development Workflow
 
@@ -417,14 +428,16 @@ When you're ready to deploy, build your application:
 ```bash
 # Build the project for production
 npm run build
+```
 
 This will:
+
 - Transpile TypeScript to JavaScript
 - Create an optimized `dist/` folder
 - Remove development-only code
 - Apply performance optimizations
 
-```
+In production, `createApp` reads routes from `dist/api` by default (unless `apiDir` is provided) and loads middlewares from `dist/middlewares`.
 
 ### Starting the Production Server
 
@@ -437,7 +450,7 @@ The production server starts with:
 
 - Optimized performance settings
 - Environment variables support
-- Proder process control
+- Process control
 
 ### Testing Your Application
 
@@ -453,7 +466,7 @@ export function formatPrice(price: number): string {
 ```
 
 ```typescript
-// src / __tests__ / formatPrice.test.ts;
+// src/__tests__/formatPrice.test.ts
 import { formatPrice } from "../utils/formatPrice";
 
 test("should format price correctly", () => {
@@ -463,7 +476,7 @@ test("should format price correctly", () => {
 });
 ```
 
-### EarCTesting
+### End-to-End Testing
 
 End-to-end testing is also straightforward:
 
@@ -499,6 +512,8 @@ test("POST /api/hello should respond with success message", async () => {
 });
 ```
 
+Setting `mode: "test"` skips `server.listen`, so `createApp` resolves immediately with the Express app ready for `supertest`.
+
 ### Deployment
 
 ### Deploy to Vercel
@@ -516,8 +531,8 @@ vercel deploy --prod
 Vercel will auto-detect Fastay and:
 
 - Build your application
-  / - Configure environment variables
-  / - Deploy to a global CDN
+- Configure environment variables
+- Deploy to a global CDN
 
 ### Deploy to Railway
 
@@ -526,7 +541,7 @@ For deployment to Railway:
 ```bash
 # Create a Procfile
 cat > Procfile << EOF
-web: node dist/index.js"
+web: node dist/index.js
 EOF
 
 # Deploy
@@ -572,13 +587,12 @@ docker run -p 5000:5000 fastay-app
 
 1. **Port already in use**: Change port in `src/index.ts`;
    ```typescript
-   port: process.env.PORT || 3000;
+   port: process.env.PORT || 5000;
    ```
-2. **Invalid TypeScript**: Run `ytc0 to check syntax:
-
-- ```bash
-  npm run build
-  ```
+2. **Invalid TypeScript**: Run the build to check syntax:
+   ```bash
+   npm run build
+   ```
 
 #### Routes Not Working
 
@@ -589,19 +603,20 @@ docker run -p 5000:5000 fastay-app
    ```typescript
    export async function GET(); // Correct
    export async function POST(); // Correct
-   export default async function handler(); // Incorrect
+   export default async function handler(); // Also works (mapped to GET)
    ```
 
 #### Middleware Not Working
 
 1. **Incorrect middleware file**: Ensure `src/middlewares/middleware.ts` exports `middleware`;
-2. **Not calling next(**: Must call `next()` in middlewares;
+2. **Not calling next()**: Must call `next()` in middlewares or return a value;
    ```typescript
    export async function middleware(req, res, next) {
      // ...
-     await next(); // Required!
+     next(); // Required unless you return a response
    }
    ```
+   In development, Fastay throws a `FastayMiddlewareError` at boot if this rule is violated.
 
 ### Debugging
 
@@ -613,7 +628,7 @@ For debugging:
    {
      "compilerOptions": {
        "outDir": "./dist",
-       "sourceMaps": true
+       "sourceMap": true
      }
    }
    ```

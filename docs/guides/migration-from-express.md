@@ -91,7 +91,7 @@ export async function GET(request: Request) {
 }
 ```
 
-The `[id]` folder name creates a dynamic route parameter automatically.
+The `[id]` folder name creates a dynamic route parameter automatically. Catch-all segments are supported with `[...name]`, which map to `*name` in Express. Parameter names are sanitized, so `[user-id]` becomes `:user_id`.
 
 ### Middleware Migration
 
@@ -150,7 +150,7 @@ export async function GET(request: Request) {
 }
 ```
 
-Fastay's middleware system is more explicit about which routes use which middleware.
+Fastay's middleware system is more explicit about which routes use which middleware. In development, Fastay validates each middleware at load time and throws a `FastayMiddlewareError` if it neither calls `next()` nor returns a value, which catches a common migration mistake early. A wildcard `*` is only supported at the end of a route (for example, `"/api/protected/*"`), not in the middle.
 
 ### Error Handling Migration
 
@@ -200,7 +200,7 @@ export async function GET(request: Request) {
 }
 ```
 
-Fastay integrates with Express.js's error handling while providing TypeScript support.
+Fastay integrates with Express.js's error handling while providing TypeScript support. Even without a custom `errorHandler`, thrown errors inside route handlers are caught by Fastay's route wrapper and forwarded to a default JSON error handler. In development, the default handler includes the error message in a `detail` field.
 
 ## Step-by-Step Migration Process
 
@@ -225,15 +225,19 @@ Run both applications during migration:
 // or vice versa depending on migration direction
 
 // Option 1: Express.js proxies to Fastay for migrated routes
-const fastayApp = await createFastayApp();
+const { app: fastayApp } = await createApp({
+  apiDir: "./src/api",
+  baseRoute: "/api",
+  mode: "test", // skip listen; we only need the Express app
+});
 expressApp.use("/api/migrated-routes", fastayApp);
 
 // Option 2: Run on different ports and use a reverse proxy
-// Express.js on port 3000, Fastay on port 3001
+// Express.js on port 3000, Fastay on port 5000 (Fastay's default)
 // Nginx or similar routes requests appropriately
 ```
 
-This setup lets you test migrated routes while keeping the old application functional.
+This setup lets you test migrated routes while keeping the old application functional. Note that `createApp` returns `{ app, server }`; if you only need the Express app to mount under your existing Express server, use `mode: "test"` so Fastay does not start its own `listen`.
 
 ### Phase 3: Route Migration
 
@@ -281,13 +285,15 @@ Express.js applications often have extensive `app.use()` configurations for thin
 ```typescript
 await createApp({
   expressOptions: {
-    middlewares: [cors(), helmet(), express.json()],
+    middlewares: [cors(), helmet()],
     static: {
       path: "public",
     },
   },
 });
 ```
+
+Body parsing is configured by Fastay automatically (`express.json()` with a 10MB default limit and `express.urlencoded()` with `extended: true`). To change limits or behavior, use `expressOptions.jsonOptions` and `expressOptions.urlencodedOptions` instead of adding `express.json()` yourself, which would double-parse the request. CORS is also built-in via the top-level `enableCors` option, so the external `cors()` middleware is usually unnecessary.
 
 ### Challenge: Third-Party Middleware
 
@@ -303,21 +309,30 @@ Fastay is designed with a clear focus on HTTP APIs, but it does not block or res
 
 ```typescript
 // src/index.ts
+import { createApp } from "@syntay/fastay";
 import { Server } from "socket.io";
 
-const io = new Server(server, {
-  cors: {
-    origin: "*",
-  },
-});
-
-io.on("connection", (socket) => {
-  console.log("Socket conectado:", socket.id);
-
-  socket.on("ping", () => {
-    socket.emit("pong");
+void (async () => {
+  const { server } = await createApp({
+    apiDir: "./src/api",
+    baseRoute: "/api",
+    port: 5000,
   });
-});
+
+  const io = new Server(server, {
+    cors: {
+      origin: "*",
+    },
+  });
+
+  io.on("connection", (socket) => {
+    console.log("Socket conectado:", socket.id);
+
+    socket.on("ping", () => {
+      socket.emit("pong");
+    });
+  });
+})();
 ```
 
 ## Migration Example: User API

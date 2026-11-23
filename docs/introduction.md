@@ -19,11 +19,11 @@ Fastay is built on the principle that backend development should be straightforw
 
 #### 1. File-Based Architecture
 
-Routes are organized as files in your project structure. Each `route.ts` file automatically becomes an API endpoint, eliminating the need for manual route registration and providing a clear, predictable structure.
+Routes are organized as files in your project structure. Each `route.ts` file automatically becomes an API endpoint, eliminating the need for manual route registration and providing a clear, predictable structure. Besides `route.ts`, Fastay also recognizes `route.js`, `route.mts`, and `route.mjs`.
 
 #### 2. Zero-Configuration Start
 
-Fastay works immediately with sensible defaults. You can create a fully functional API without editing a single configuration file, while maintaining the ability to customize every aspect when needed.
+Fastay works immediately with sensible defaults. You can create a fully functional API without editing a single configuration file, while maintaining the ability to customize every aspect when needed. A health check is available out of the box at `${baseRoute}/health`.
 
 #### 3. TypeScript by Design
 
@@ -31,11 +31,11 @@ From ground up, Fastay is built with TypeScript. You get full type safety, intel
 
 #### 4. Express Compatibility
 
-While providing its own elegant API, Fastay maintains full compatibility with the Express.js ecosystem. You can use any Express middleware, follow Express patterns, and leverage the vast npm ecosystem.
+While providing its own elegant API, Fastay maintains full compatibility with the Express.js ecosystem. You can use any Express middleware, follow Express patterns, and leverage the vast npm ecosystem. Fastay exposes the underlying Express `app` and HTTP `server` from `createApp`.
 
 #### 5. Production Ready
 
-Security, error handling, performance optimizations, and deployment tooling are built-in, not afterthoughts. Fastay applications are ready for production from day one.
+Security, error handling, performance optimizations, and deployment tooling are built-in, not afterthoughts. Fastay applications are ready for production from day one. A default JSON error handler and a JSON 404 handler are always registered, and in production the route and middleware directories switch to `dist/api` and `dist/middlewares` automatically.
 
 ### What Makes Fastay Different?
 
@@ -70,6 +70,8 @@ export async function GET(req: Request) {
 }
 ```
 
+Catch-all segments are supported with `[...name]`, which map to `*name` in Express. Exports named `ALL` or `ANY` are mapped to `router.all`, and a `default` export is treated as a GET handler. A handler that returns `undefined` produces a `204 No Content` response.
+
 #### Middleware System with Precision
 
 Apply middleware to specific routes or route patterns with a clean, declarative API:
@@ -84,6 +86,8 @@ export const middleware = createMiddleware({
   "/api/public": [rateLimit],
 });
 ```
+
+Wildcards are supported only at the end of a route (for example, `/api/admin/*`). The file is auto-discovered by Fastay (`src/middlewares/middleware.ts` in development, `dist/middlewares/middleware.js` in production), and in development every middleware is validated at load time: if it neither calls `next()` nor returns a value, Fastay throws a `FastayMiddlewareError` during boot.
 
 #### Rich Response System
 
@@ -112,6 +116,8 @@ export async function POST(req: Request) {
 }
 ```
 
+The response wrapper also supports `headers`, `redirect`, `stream`, `raw`, and `static`.
+
 #### Full TypeScript Support
 
 Every aspect of Fastay is fully typed, providing excellent developer experience with intelligent code completion and compile-time safety:
@@ -132,9 +138,11 @@ export async function GET(req: Request) {
 }
 ```
 
+Fastay also ships a typed `RequestCookies` API on `req.cookies` (`get`, `has`, `all`, `set`, `delete`, `clear`, `setCookies`) and a browser-compatible `req.formData()` for multipart uploads.
+
 ### When to Choose Fastay
 
-Fastay is particularly well-uited for:
+Fastay is particularly well-suited for:
 
 #### Rapid Prototyping
 
@@ -209,6 +217,8 @@ In under 60 seconds, you'll have a running API server with:
 - Hot reload for development
 - File-based routing system
 - Production-ready defaults
+
+The default server port is `5000`, and the default base route is `/api`.
 
 ### Next Steps
 

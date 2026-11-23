@@ -200,7 +200,7 @@ void (async () => {
 })();
 ```
 
-The `createApp` function returns both the Express application (`app`) and the underlying HTTP server (`server`). You use this server to attach Socket.IO.
+The `createApp` function returns both the Express application (`app`) and the underlying HTTP server (`server`). You use this server to attach Socket.IO. Note that Fastay only calls `server.listen` when `mode` is `"dev"` or `"prod"`. In `"test"` mode, nothing is listening yet, so if you need a live HTTP/WebSocket server in tests, start it yourself with `server.listen(0)` and read the assigned port from `server.address()`.
 
 ### Step 5: Add Socket.IO Client to HTML
 
@@ -403,7 +403,7 @@ While Socket.IO is a popular choice, Fastay works with any WebSocket library. He
 
 ```typescript
 import { createApp } from "@syntay/fastay";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, WebSocket } from "ws";
 
 void (async () => {
   const { server } = await createApp({
@@ -470,7 +470,7 @@ void (async () => {
 ## Troubleshooting Common Issues
 
 **Issue**: Socket.IO client cannot connect
-**Solution**: Ensure CORS is configured if your client is on a different domain:
+**Solution**: Ensure CORS is configured if your client is on a different domain. You can configure it in the Socket.IO server itself:
 
 ```typescript
 const io = new Server(server, {
@@ -480,6 +480,8 @@ const io = new Server(server, {
   },
 });
 ```
+
+Fastay's `enableCors` option only applies to HTTP requests handled by Express. Socket.IO handles its own CORS for the WebSocket handshake and polling transport, so you need to set it on the `Server` instance as shown above.
 
 **Issue**: Static files not serving
 **Solution**: Check that the `public` directory exists and verify the static middleware configuration.

@@ -5,7 +5,7 @@ sidebar_position: 1
 
 ### Core Concepts Overview
 
-Fastay is built on several foundational concepts that work together to provide a clean, intuitive developer experience. This section introduces these core concepts and explains how they interact to create a cohesive framework.
+Fastay is built on a small set of concepts that work together: file-based routing, a middleware map, a request/response wrapper, and a global error handler. This section introduces them and shows how they connect.
 
 ### The Fastay Architecture
 
@@ -20,129 +20,167 @@ Fastay follows a layered architecture that balances simplicity with power:
 
 ### Key Architectural Decisions
 
-1. **File-Based Convention**: Routes and middlewares are organized as files, making the project structure self-documenting and intuitive.
+1. **File-Based Convention**: Routes live under `apiDir` (`src/api` by default). Each folder becomes an endpoint, and a `route.*` file defines the handlers for that endpoint.
 
-2. **TypeScript First**: Every component is designed with TypeScript in mind, providing excellent type safety and developer experience.
+2. **TypeScript First**: `Request` and `Response` extend the Express types, and the wrapper serializes return values with the right content type.
 
-3. **Progressive Enhancement**: Start simple and add complexity only when needed. Fastay doesn't force you into complex patterns prematurely.
+3. **Progressive Enhancement**: A minimal `createApp({})` works. Add CORS, middleware, views, static folders, and Express middleware only when needed.
 
-4. **Express Compatibility**: Full compatibility with the Express.js ecosystem ensures you can leverage existing knowledge and packages.
+4. **Express Compatibility**: Fastay runs on Express. Any Express middleware can be added through `expressOptions.middlewares`, and the underlying `app` and `server` are returned from `createApp`.
 
 ### The Four Pillars of Fastay
 
-Fastay's design rests on four interconnected pillars:
-
 #### 1. File-Based Routing
 
-Routes are automatically discovered from your file structure. Each directory under `src/api/` becomes an API endpoint, and each `route.ts` file defines the HTTP methods for that endpoint.
+Routes are discovered from the file tree. Each directory under `apiDir` becomes an endpoint. A `route.ts` (or `route.js`, `route.mts`, `route.mjs`) defines the HTTP methods.
 
 ```typescript
-// src/api/users/route.ts → GET/POST /api/users
+// src/api/users/route.ts -> GET/POST /api/users
 export async function GET() {
   /* ... */
 }
-export async function POST() {
+export async function POST(request: Request) {
   /* ... */
 }
 
-// src/api/users/[id]/route.ts → GET/PUT/DELETE /api/users/:id
-export async function GET(req: Request) {
+// src/api/users/[id]/route.ts -> GET/PUT/DELETE /api/users/:id
+export async function GET(request: Request) {
   /* ... */
 }
-export async function PUT(req: Request) {
+export async function PUT(request: Request) {
   /* ... */
 }
 ```
 
-**Key Benefits:**
+Only `route.*` files are loaded. Helpers and other modules placed next to a route are ignored at boot, so they can be imported by route files without side effects.
 
-- No manual route registration
-- Predictable URL structure
-- Easy organization and navigation
-- Automatic API documentation through file structure
+Dynamic segments use brackets: `[id]` becomes `:id`, and `[...path]` becomes a catch-all. Parameter names are sanitized, so `[user-id]` becomes `:user_id`.
+
+**Key benefits:**
+
+- No manual route registration.
+- URL structure mirrors the folder structure.
+- Helpers stay out of the boot path.
+- Catch-all routes for file serving, proxies, and CMS-style paths.
 
 #### 2. Middleware System
 
-Middlewares intercept requests before they reach route handlers. Fastay provides a clean, declarative way to apply middlewares to specific routes or route patterns.
+Middleware is declared in `src/middlewares/middleware.ts` using `createMiddleware`. Matching is exact by default; use `/*` for prefix behavior.
 
 ```typescript
 // src/middlewares/middleware.ts
+import { createMiddleware } from "@syntay/fastay";
+
 export const middleware = createMiddleware({
-  "/api/admin": [requireAuth, requireAdmin],
-  "/api/users": [requireAuth],
-  "/api/public": [rateLimit],
+  // Runs for /api/dashboard and everything below
+  "/api/dashboard/*": [dashboardAuth],
+
+  // Runs only for /api/dashboard/user
+  "/api/dashboard/user": [userAuth],
+
+  // Runs only for /api/dashboard/user/profile
+  "/api/dashboard/user/profile": [profileAuth],
 });
 ```
 
-**Key Benefits:**
+`createMiddleware` returns a function `(app) => void`. Fastay calls it during boot; you do not call `app.use` yourself.
 
-- Route-specific middleware application
-- Clear separation of concerns
-- Reusable middleware functions
-- Easy testing and debugging
+Rules:
+
+- Exact match (no `*`): only the path itself and its trailing-slash variant.
+- Wildcard suffix (`/*`): the base path and everything below it.
+- `*` in the middle of a pattern is rejected at boot.
+- Trailing slashes are normalized.
+- Execution order is declaration order. No implicit specificity sorting.
+
+For `GET /api/dashboard/user/profile` with the example above:
+
+1. `dashboardAuth` runs.
+2. `userAuth` does not match.
+3. `profileAuth` runs.
+
+**Key benefits:**
+
+- Route-specific middleware without manual `app.use`.
+- Explicit wildcard when prefix behavior is needed.
+- Reusable middleware functions.
+- Predictable execution order.
 
 #### 3. Request/Response System
 
-Fastay extends Express's request/response objects with additional conveniences while maintaining full compatibility.
+Handlers receive `(request, response)`. `request.body` is a Promise, `request.formData()` parses multipart, and `request.cookies` is a `RequestCookies` instance. The handler can return a value, or use `response` directly.
 
 ```typescript
-// Enhanced request object
-const { id } = req.params; // URL parameters
-const { page } = req.query; // Query parameters
-const body = await req.body; // Request body
-const cookies = req.cookies; // Cookies
+import { Request, Response } from "@syntay/fastay";
 
-// Flexible response system
-return { data: result }; // JSON response
-return { status: 201, body: { id: 1 } }; // Custom status
-return { redirect: "/dashboard" }; // Redirect
-return { file: { path: "/file.pdf" } }; // File download
+export async function GET(request: Request) {
+  return { id: request.params.id, page: request.query.page };
+}
+
+export async function POST(request: Request) {
+  const body = await request.body;
+  return { status: 201, body };
+}
+
+export async function GET2(request: Request, response: Response) {
+  response.render("index", { title: "Hello" });
+  // no return: res.render sends the response
+}
 ```
 
-**Key Benefits:**
+Return values are serialized by the wrapper:
 
-- Consistent API for all response types
-- Type-safe request/response handling
-- Built-in common patterns
-- Express compatibility maintained
+- Plain object or array -> JSON.
+- String, number, boolean -> text.
+- `null` -> `text/plain` with body `null`.
+- `undefined` or no return -> `204 No Content`.
+- `FastayResponse` object -> `status`, `headers`, `cookies`, `redirect`, `file`, `stream`, `raw`, `static`.
+
+Cookies set with `request.cookies.set` are queued and flushed on `res.end`. Cookies from `return { cookies }` go through the same queue.
+
+**Key benefits:**
+
+- One return shape for JSON, text, redirects, files, streams, and static files.
+- `request.body` works for JSON, URL-encoded, and streamed bodies.
+- `request.formData()` handles multipart without multer.
+- Express methods remain available for `res.render`, `res.cookie`, and `res.status`.
 
 #### 4. Error Handling
 
-Fastay provides built-in error handling with sensible defaults that can be customized for your application's needs.
+Handlers can throw or return an error-shaped response. Thrown errors go to the global error handler, which you configure via `expressOptions.errorHandler`. If you do not configure one, Fastay uses a default that returns `500`.
 
 ```typescript
-// Automatic error handling in development
 export async function GET() {
   const data = await riskyOperation();
   return { data };
 }
 
-// Manual error handling with custom responses
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const user = await createUser(req.body);
+    const user = await createUser(await request.body);
     return { status: 201, body: user };
   } catch (error) {
     return {
       status: 400,
-      body: { error: error.message, code: "VALIDATION_ERROR" },
+      body: { error: (error as Error).message, code: "VALIDATION_ERROR" },
     };
   }
 }
 ```
 
-**Key Benefits:**
+The wrapper catches thrown errors and calls `next(err)`, unless the response has already started (`res.headersSent`). In that case it logs the error and returns, because sending another response would fail.
 
-- Development-friendly error messages
-- Production-safe error responses
-- Customizable error handling
-- Consistent error format
+Fastay does not ship error classes (`AppError`, `ValidationError`). Define your own and check `error.name` in the handler.
+
+**Key benefits:**
+
+- One place to configure error output.
+- `res.headersSent` guard against double responses.
+- Errors thrown from middleware also reach the handler through the `wrapMiddleware` catch.
 
 ### The Development Workflow
 
-Fastay's core concepts support a smooth development workflow:
-
-#### 1. Project Initialization
+#### 1. Project initialization
 
 ```bash
 npx fastay create-app my-project
@@ -150,198 +188,149 @@ cd my-project
 npm run dev
 ```
 
-#### 2. Creating Features
+`npx` avoids a global install. If you prefer a global CLI, run `npm install -g fastay` first, then `fastay create-app my-project`.
+
+#### 2. Creating features
 
 ```bash
-# Add a new API endpoint
 mkdir -p src/api/products
 touch src/api/products/route.ts
 
-# Add a new middleware
 touch src/middlewares/auth.ts
 ```
 
 #### 3. Development
 
-- Automatic file watching and hot reload
-- TypeScript compilation with error reporting
-- Development server with live updates
+- File-based discovery; add a file, get a route.
+- TypeScript compilation with type errors reported before boot.
+- `fastay dev` runs the app with `tsx`; `fastay dev:watch` reloads on change.
 
-#### 4. Testing
+#### 4. Build and production
 
-- Built-in test utilities
-- Easy unit and integration testing
-- End-to-end testing support
+```bash
+npm run build
+npm start
+```
 
-#### 5. Deployment
+`fastay build` compiles `src/` to `dist/` and rewrites `apiDir: "./src/X"` to `apiDir: "./dist/X"` in the compiled `index.js`. `fastay start` sets `NODE_ENV=production` and runs `dist/index.js`. A custom `apiDir` keeps working in production without changing the source.
 
-- Build optimization for production
-- Environment-specific configurations
-- Multiple deployment targets supported
+#### 5. Testing
+
+`createApp({ mode: "test" })` does not call `server.listen`, so tests can drive the app with `supertest` or call handlers directly. The returned `app` is a fully configured Express application.
 
 ### TypeScript Integration
 
-Fastay is designed from the ground up for TypeScript:
-
-### Type Safety
-
 ```typescript
 import { Request } from "@syntay/fastay";
+// or, preferred in TypeScript:
+import type { Request } from "@syntay/fastay";
 
-// Full type safety for request properties
-export async function GET(req: Request) {
-  // req.params is typed as Record<string, string>
-  const { id } = req.params;
-
-  // req.query is typed as Record<string, string | undefined>
-  const { page = "1" } = req.query;
-
-  // req.body can be typed with validation
-  const userData = (await req.body) as UserCreateDto;
-
-  return { id, page, user: userData };
+export async function GET(request: Request) {
+  const { id } = request.params; // Record<string, string>
+  const page = request.query.page as string; // Record<string, string | string[] | undefined>
+  const body = (await request.body) as { name: string };
+  return { id, page, name: body.name };
 }
 ```
 
-### IntelliSense Support
+`request.user` and other custom properties are not typed by default. Use module augmentation:
 
-- Auto-completion for all framework APIs
-- Type inference for common patterns
-- JSDoc comments for all public APIs
-- Source maps for debugging
+```typescript
+declare global {
+  namespace Express {
+    interface Request {
+      user?: { id: string; role: string };
+    }
+  }
+}
+```
 
-### Type Generation
-
-- Automatic type generation for routes
-- Type-safe middleware definitions
-- Compile-time error checking
+**IntelliSense:** the Fastay types ship with the package. Request, Response, and the return shapes are documented inline. Source maps are emitted by `fastay build`.
 
 ### Configuration Philosophy
 
-Fastay follows a "sensible defaults" approach to configuration:
+Fastay follows a "sensible defaults" approach.
 
-#### Zero-Config Start
+#### Zero-config start
 
 ```typescript
-// Minimal configuration
 import { createApp } from "@syntay/fastay";
 
 void (async () => {
-  await createApp({
-    /* optional config */
-  });
+  await createApp({});
 })();
 ```
 
-#### Progressive Configuration
+Defaults: `apiDir: "src/api"` in dev and `"dist/api"` in prod, `baseRoute: "/api"`, `port: 5000`, `powered: true`, JSON and URL-encoded parsers with `10mb` and `extended: true`.
+
+#### Progressive configuration
 
 ```typescript
-// Add configuration as needed
 await createApp({
-  port: process.env.PORT || 3000,
+  port: Number(process.env.PORT) || 5000,
   apiDir: "./src/api",
   baseRoute: "/api/v1",
+  enableCors: {
+    allowAnyOrigin: true,
+    credentials: false,
+  },
   expressOptions: {
-    enableCors: {
-      /* CORS config */
-    },
-    middlewares: [
-      /* global middlewares */
-    ],
+    middlewares: [helmet()],
+    jsonOptions: { limit: "1mb" },
+    trustProxy: true,
+    locals: { appName: "Fastay" },
+    static: [{ path: "public" }],
+    views: { engine: "pug", dir: "views" },
   },
 });
 ```
 
-##### Performance Considerations
+### Performance Considerations
 
-Fastay is designed for performance without sacrificing developer experience:
+- Startup: route discovery imports only `route.*` files, so helper modules do not run at boot. Files are walked in lexicographic order, which keeps route registration deterministic.
+- Runtime: the wrapper branches on the return type once per request. `res.headersSent` is checked before any response is sent, and `next(err)` is skipped when the response has started.
+- Build: `fastay build` uses esbuild with `bundle: false`, so each file is compiled independently and minified. Source maps are emitted.
 
-##### Startup Performance
+### Security
 
-- Minimal initialization overhead
-- Lazy loading where appropriate
-- Efficient route discovery
+Fastay does not add security headers by default. Use `helmet()` through `expressOptions.middlewares`:
 
-#### Runtime Performance
+```typescript
+import helmet from "helmet";
 
-- Optimized request/response handling
-- Efficient middleware execution
-- Built-in performance best practices
+await createApp({
+  expressOptions: { middlewares: [helmet()] },
+});
+```
 
-#### Build Performance
+CORS is configured through `enableCors`. When `credentials: true`, `Access-Control-Allow-Origin` is set to the request origin (not `*`), and `Access-Control-Allow-Credentials` is set to `true`. Do not combine `allowAnyOrigin: true` with `credentials: true`; browsers reject `*` with credentials.
 
-- Fast TypeScript compilation
-- Efficient bundling for production
-- Tree-shaking support
+Input validation is not built in. Use Zod, Valibot, or Yup inside the handler, or write a middleware that runs on the relevant method (see [Middleware](./middleware.md)).
 
-### Security First
-
-Security is built into Fastay's design:
-
-#### Default Security Headers
-
-- Automatic security headers in production
-- Protection against common web vulnerabilities
-- Configurable security policies
-
-#### Input Validation
-
-- Type-safe request handling
-- Built-in validation patterns
-- Custom validation middleware support
-
-#### Authentication & Authorization
-
-- Flexible authentication system
-- Route-based authorization
-- Session management support
+Authentication and authorization are not built in. Write an auth middleware that sets `request.user`, then check it in handlers or in additional middleware.
 
 ### Extensibility
 
-While Fastay provides a complete solution out of the box, it's also highly extensible:
-
-#### Plugin System
-
-- Custom middleware support
-- Route transformers
-- Response formatters
-
-#### Express Compatibility
-
-- Use any Express middleware
-- Follow Express patterns
-- Migrate existing Express apps
-
-#### Custom Integrations
-
-- Database adapters
-- Authentication providers
-- Monitoring and logging
+- **Middleware**: any Express middleware works through `expressOptions.middlewares`. Fastay middleware works through `createMiddleware`.
+- **Express compatibility**: `createApp` returns the underlying `app` and `server`, so you can attach WebSockets, GraphQL, or other protocols.
+- **Custom integrations**: database clients, auth providers, and loggers are plain modules imported by route files.
 
 ### Learning Path
 
-To master Fastay, follow this learning path:
-
-1. **Start Here**: Understand the core concepts (this document)
-2. **File Structure**: Learn how Fastay organizes projects
-3. **Routing**: Master the file-based routing system
-4. **Middleware**: Learn to intercept and process requests
-5. **Request/Response**: Handle HTTP requests and responses
-6. **Error Handling**: Manage errors gracefully
-7. **Advanced Topics**: Explore performance, security, and extensions
+1. Start here (this document).
+2. [File Structure](./file-structure.md): how Fastay organizes projects.
+3. [Routing](./routing.md): `route.*`, `[id]`, `[...path]`, `ALL`.
+4. [Middleware](./middleware.md): `createMiddleware`, path matching, execution order.
+5. [Request/Response](./request-response.md): `request.body`, `formData`, cookies, return shapes.
+6. [Error Handling](./error-handling.md): custom error handler, `next(err)`, `res.headersSent`.
+7. Advanced topics: production build, `apiDir` rewrite, performance.
 
 ### Next Steps
 
-Now that you understand Fastay's core concepts:
+- [File Structure](./file-structure.md)
+- [Routing](./routing.md)
+- [Middleware](./middleware.md)
+- [Request/Response](./request-response.md)
+- [Error Handling](./error-handling.md)
 
-- **[File Structure](./file-structure.md)**: Learn about Fastay's project organization
-- **[Routing](./routing.md)**: Dive into the file-based routing system
-- **[Middleware](./middleware.md)**: Explore Fastay's middleware capabilities
-- **[Request/Response](./request-response.md)**: Understand HTTP handling in Fastay
-- **[Error Handling](./error-handling.md)**: Learn about Fastay's error handling approach
-
-Each concept builds on the others to create a cohesive, productive development experience.
-
----
-
-Understanding these core concepts will help you work effectively with Fastay and leverage its full potential for your projects.
+Each concept builds on the previous one.

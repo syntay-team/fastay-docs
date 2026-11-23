@@ -71,6 +71,8 @@ void (async () => {
 })();
 ```
 
+`enableCors` is a top-level option of `createApp`, not part of `expressOptions`.
+
 ## Step 2: Building Your First Route
 
 ### 2.1 Create the Tasks Route
@@ -194,12 +196,32 @@ curl http://localhost:5000/api/tasks
 
 Create `src/api/tasks/[id]/route.ts`:
 
+The in-memory `tasks` array must be shared between `src/api/tasks/route.ts` and `src/api/tasks/[id]/route.ts`. Fastay imports each route file as a separate module, so a `const tasks = []` declared in one file is not visible in the other. Move the store into a shared module (for example, `src/lib/tasks-store.ts`) and import it in both files.
+
+```typescript
+// src/lib/tasks-store.ts
+export type Task = {
+  id: number;
+  title: string;
+  description?: string | null;
+  dueDate?: Date | null;
+  priority: "low" | "medium" | "high";
+  completed: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export const tasks: Task[] = [];
+export let nextId = 1;
+export function takeNextId() {
+  return nextId++;
+}
+```
+
 ```typescript
 // src/api/tasks/[id]/route.ts
 import { Request } from "@syntay/fastay";
-
-// Shared in-memory storage (in real app, use database)
-const tasks: any[] = [];
+import { tasks } from "@/lib/tasks-store";
 
 // Helper function to find task by ID
 function findTaskById(id: string) {
@@ -334,6 +356,14 @@ export async function DELETE(request: Request) {
 }
 ```
 
+Update `src/api/tasks/route.ts` to import from the shared store instead of declaring its own `tasks`/`nextId`:
+
+```typescript
+// src/api/tasks/route.ts (top of file)
+import { tasks, takeNextId } from "@/lib/tasks-store";
+// remove the local `const tasks: any[] = []` and `let nextId = 1;`
+```
+
 ## Step 4: Adding Validation and Error Handling
 
 ### 4.1 Create Validation Utilities
@@ -373,22 +403,7 @@ Update `src/api/tasks/route.ts`:
 // src/api/tasks/route.ts (updated)
 import { Request } from "@syntay/fastay";
 import { createTaskSchema, taskQuerySchema } from "@/utils/validation";
-
-// In-memory storage
-type Task = {
-  id: number;
-  title: string;
-  description?: string;
-  dueDate?: string;
-  priority: "low" | "medium" | "high";
-  completed: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
-const tasks: Task[] = [];
-
-let nextId = 1;
+import { tasks, takeNextId, type Task } from "@/lib/tasks-store";
 
 // GET /api/tasks - List all tasks with validation
 export async function GET(request: Request) {
@@ -448,7 +463,7 @@ export async function POST(request: Request) {
 
     // Create task
     const task: Task = {
-      id: nextId++,
+      id: takeNextId(),
       ...taskData,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -473,119 +488,9 @@ export async function POST(request: Request) {
     };
   }
 }
-
-// PUT /api/tasks/:id - Update a task completely
-export async function PUT(request: Request) {
-  const { id } = request.params;
-  const taskIndex = tasks.findIndex((task) => task.id === Number(id));
-
-  if (taskIndex === -1) {
-    return {
-      status: 404,
-      body: {
-        error: "NOT_FOUND",
-        message: `Task with ID ${id} not found`,
-      },
-    };
-  }
-
-  try {
-    const updateData = createTaskSchema.parse(await request.body);
-
-    const updatedTask = {
-      ...tasks[taskIndex],
-      ...updateData,
-      updatedAt: new Date(),
-    };
-
-    tasks[taskIndex] = updatedTask;
-
-    return {
-      body: {
-        message: "Task updated successfully",
-        task: updatedTask,
-      },
-    };
-  } catch {
-    return {
-      status: 400,
-      body: {
-        error: "VALIDATION_ERROR",
-        message: "Invalid task data",
-      },
-    };
-  }
-}
-
-// PATCH /api/tasks/:id - Partially update a task
-export async function PATCH(request: Request) {
-  const { id } = request.params;
-  const taskIndex = tasks.findIndex((task) => task.id === Number(id));
-
-  if (taskIndex === -1) {
-    return {
-      status: 404,
-      body: {
-        error: "NOT_FOUND",
-        message: `Task with ID ${id} not found`,
-      },
-    };
-  }
-
-  try {
-    const updateData = updateTaskSchema.parse(await request.body);
-
-    const updatedTask = {
-      ...tasks[taskIndex],
-      ...updateData,
-      updatedAt: new Date(),
-    };
-
-    tasks[taskIndex] = updatedTask;
-
-    return {
-      body: {
-        message: "Task partially updated successfully",
-        task: updatedTask,
-      },
-    };
-  } catch {
-    return {
-      status: 400,
-      body: {
-        error: "VALIDATION_ERROR",
-        message: "Invalid task data",
-      },
-    };
-  }
-}
-
-// DELETE /api/tasks/:id - Delete a task
-export async function DELETE(request: Request) {
-  const { id } = request.params;
-  const taskIndex = tasks.findIndex(
-    (task) => task.id === parseInt(id as string),
-  );
-
-  if (taskIndex === -1) {
-    return {
-      status: 404,
-      body: {
-        error: "NOT_FOUND",
-        message: `Task with ID ${id} not found`,
-      },
-    };
-  }
-
-  tasks.splice(taskIndex, 1);
-
-  return {
-    body: {
-      message: "Task deleted successfully",
-    },
-  };
-}
 ```
+
+The `PUT`, `PATCH`, and `DELETE` handlers in `src/api/tasks/[id]/route.ts` stay as shown in Step 3, just importing `tasks` from `@/lib/tasks-store`. If you want the PUT/PATCH body to go through Zod, swap the inline validation for `createTaskSchema.parse` / `updateTaskSchema.parse`.
 
 ## Step 5: Adding API Documentation
 
@@ -622,9 +527,9 @@ export function apiDocs(request: Request, response: Response, next: Next) {
 }
 ```
 
-### 5.2 The middlewares will appear
+### 5.2 Register the middleware
 
-Update `src/middlewares/middleware.ts` to include documentation:
+Update `src/middlewares/middleware.ts` to include documentation. Note that the middleware matches on the exact request path (`request.path === "/api-docs"`), so the key in `createMiddleware` must be the same path:
 
 ```typescript
 // src/middlewares/middleware.ts
@@ -632,10 +537,11 @@ import { createMiddleware } from "@syntay/fastay";
 import { apiDocs } from "./docs";
 
 export const middleware = createMiddleware({
-  // Apply logger to all routes
-  "/api/api-docs": [apiDocs],
+  "/api-docs": [apiDocs],
 });
 ```
+
+In development, Fastay validates this middleware at boot. Because `apiDocs` calls `next()` (and sometimes returns `response.json`), it passes the `next()`-or-return check in `wrapMiddleware`.
 
 ## Step 6: Testing Your API
 
@@ -653,12 +559,13 @@ describe("Tasks API", () => {
   let app: any;
 
   beforeEach(async () => {
-    app = await createApp({
-      port: 0, // Let system choose port
+    const result = await createApp({
+      port: 0,
       apiDir: "./src/api",
       baseRoute: "/api",
       mode: "test",
     });
+    app = result.app;
   });
 
   describe("GET /api/tasks", () => {
@@ -694,6 +601,8 @@ describe("Tasks API", () => {
   });
 });
 ```
+
+Note the change from `app = await createApp(...)` to `const result = await createApp(...); app = result.app;`. `createApp` returns `{ app, server }`, and `mode: "test"` skips `server.listen`, so `supertest` can drive the Express app directly.
 
 ## Step 7: Production Readiness
 
@@ -731,10 +640,10 @@ void (async () => {
 
 ### 7.2 Health Check Endpoint
 
-Create `src/api/health/route.ts`:
+Fastay already registers a health check at `${baseRoute}/health` (default `/api/health`) that returns `{"ok":true}`. If you want a richer payload, create `src/api/health/route.ts`. Be aware that this route will be mounted at `/api/health` and will be shadowed by Fastay's built-in handler depending on registration order; if you need full control over `/api/health`, prefer a different path (for example, `/api/status`):
 
 ```typescript
-// src/api/health/route.ts
+// src/api/status/route.ts
 export async function GET() {
   return {
     status: "healthy",

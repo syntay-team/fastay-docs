@@ -43,7 +43,7 @@ For database connections, use a singleton pattern or dependency injection:
 ```typescript
 // Singleton pattern (simple and effective)
 // src/lib/database.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../generated/prisma/client";
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
@@ -57,6 +57,8 @@ if (process.env.NODE_ENV !== "production") {
 ```
 
 This approach ensures a single database connection pool is reused across your application, which is important for performance and connection limit management.
+
+Prisma 8 changed the client import path. With the `output` set in `generator client`, the client lives in `src/generated/prisma`, not `@prisma/client`. Adjust the import above to match your `output` value, and pass a driver adapter to `new PrismaClient({ adapter })` when your `datasource` requires one.
 
 ## Database Access Options
 
@@ -160,6 +162,16 @@ const adapter = new PrismaPg({ connectionString });
 const db = new PrismaClient({ adapter });
 
 export { db };
+```
+
+In Prisma 8, driver adapters are the default way to connect: `PrismaClient` no longer opens the connection from `datasource.url` alone in every setup. The adapter (`@prisma/adapter-pg`, `@prisma/adapter-better-sqlite3`, etc.) is what actually wires the client to the database. Install the adapter that matches your `provider`:
+
+```bash
+# PostgreSQL
+npm install @prisma/adapter-pg
+
+# SQLite
+npm install @prisma/adapter-better-sqlite3
 ```
 
 ### Service Layer Implementation
@@ -302,6 +314,8 @@ npx prisma migrate deploy
 # Generate Prisma Client (after schema changes)
 npx prisma generate
 ```
+
+Note that in Prisma 8, `prisma generate` writes the client to the `output` you set in `generator client` (for example, `src/generated/prisma`), not to `node_modules/@prisma/client`. Update your imports accordingly, as the example in this guide does.
 
 ### TypeORM Migrations
 

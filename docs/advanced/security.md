@@ -53,13 +53,9 @@ export async function jwtAuth(
       exp: number;
     };
 
-    // Check token expiration
-    if (decoded.exp * 1000 < Date.now()) {
-      return response.status(401).json({
-        error: "Token expired",
-        code: "TOKEN_EXPIRED",
-      });
-    }
+    // jwt.verify already rejects expired tokens with TokenExpiredError.
+    // The explicit check below is redundant but harmless; keep it if you
+    // decode without verification elsewhere.
 
     // Attach user to request
     request.user = {
@@ -147,9 +143,21 @@ export async function sessionAuth(
 }
 ```
 
+To use `express-session` in Fastay, register `sessionMiddleware` in `expressOptions.middlewares` so it runs before your Fastay middlewares and route handlers:
+
+```typescript
+await createApp({
+  expressOptions: {
+    middlewares: [sessionMiddleware],
+  },
+});
+```
+
+`request.session` is already present on Fastay's `Request` type, but it only contains data if `express-session` (or a similar session middleware) is registered. Without it, `request.session` is `undefined`.
+
 ### Role-Based Access Control (RBAC)
 
-Implement authorization based on user roles:
+Implement authorization based on user roles. The example below assumes `request.user` has the shape `{ id, role }` that the JWT middleware above attaches:
 
 ```typescript
 // src/middlewares/rbac.ts
@@ -177,14 +185,16 @@ export function requireRole(allowedRoles: string[]) {
 
 // Usage in middleware configuration
 export const middleware = createMiddleware({
-  "/api/admin": [jwtAuth, requireRole(["admin", "superadmin"])],
-  "/api/manage": [jwtAuth, requireRole(["manager", "admin", "superadmin"])],
-  "/api/user": [
+  "/api/admin/*": [jwtAuth, requireRole(["admin", "superadmin"])],
+  "/api/manage/*": [jwtAuth, requireRole(["manager", "admin", "superadmin"])],
+  "/api/user/*": [
     jwtAuth,
     requireRole(["user", "manager", "admin", "superadmin"]),
   ],
 });
 ```
+
+The wildcard `*` must be at the end of the route (for example, `"/api/admin/*"`). `"/api/admin"` alone matches only `/api/admin` and `/api/admin/`, not its sub-routes.
 
 ## Input Validation and Sanitization
 
@@ -265,6 +275,8 @@ export const registerSchema = z.object({
     .regex(/^[a-zA-Z\s\-']+$/),
 });
 ```
+
+`request.validatedData` is not a native field on Fastay's `Request`; the middleware above adds it. Augment the `Request` interface if you want it typed in handlers.
 
 ### SQL Injection Prevention
 
@@ -466,6 +478,9 @@ Implement secrets rotation in production:
 
 ```typescript
 // src/utils/secrets.ts
+import crypto from "node:crypto";
+import jwt from "jsonwebtoken";
+
 export class SecretManager {
   private currentSecret: string;
   private previousSecret: string | null = null;
@@ -540,6 +555,8 @@ export function forceHttps(request: Request, response: Response, next: Next) {
   next();
 }
 ```
+
+The `x-forwarded-proto` header is only present when a reverse proxy sets it. For Fastay to trust it (and for `request.protocol` to reflect it), enable `expressOptions.trustProxy` in `createApp`. Otherwise, `request.protocol` reflects the raw Node socket, and the proxy header may be ignored.
 
 ## Logging and Monitoring for Security
 
@@ -681,6 +698,8 @@ await createApp({
   },
 });
 ```
+
+If your app is behind a reverse proxy that terminates TLS, also set `expressOptions.trustProxy: true` so `request.protocol` and `request.secure` reflect the proxy headers.
 
 ## Security Checklist for Fastay Applications
 

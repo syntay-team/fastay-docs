@@ -25,7 +25,7 @@ This strategy respects Fastay's architecture while providing GraphQL's benefits 
 Install the necessary GraphQL packages alongside your existing Fastay setup:
 
 ```bash
-npm install @apollo/server graphql @as-integrations/express4
+npm install @apollo/server graphql @as-integrations/express4 graphql-tag
 ```
 
 ### Directory Structure
@@ -267,27 +267,31 @@ export async function GET(request: Request) {
   }
 
   // Return HTML for GraphQL Playground
-  return `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>GraphQL Playground</title>
-        <link rel="stylesheet" href="https://unpkg.com/graphql-playground-react/build/static/css/index.css" />
-        <link rel="shortcut icon" href="https://unpkg.com/graphql-playground-react/build/favicon.png" />
-        <script src="https://unpkg.com/graphql-playground-react/build/static/js/middleware.js"></script>
-      </head>
-      <body>
-        <div id="root"></div>
-        <script>
-          window.addEventListener('load', function() {
-            GraphQLPlayground.init(document.getElementById('root'), {
-              endpoint: window.location.pathname
+  return {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+    raw: `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>GraphQL Playground</title>
+          <link rel="stylesheet" href="https://unpkg.com/graphql-playground-react/build/static/css/index.css" />
+          <link rel="shortcut icon" href="https://unpkg.com/graphql-playground-react/build/favicon.png" />
+          <script src="https://unpkg.com/graphql-playground-react/build/static/js/middleware.js"></script>
+        </head>
+        <body>
+          <div id="root"></div>
+          <script>
+            window.addEventListener('load', function() {
+              GraphQLPlayground.init(document.getElementById('root'), {
+                endpoint: window.location.pathname
+              })
             })
-          })
-        </script>
-      </body>
-    </html>
-  `;
+          </script>
+        </body>
+      </html>
+    `,
+  };
 }
 
 // POST /graphql - Handle GraphQL requests
@@ -333,6 +337,8 @@ export async function OPTIONS() {
 }
 ```
 
+Note that the route file exports one function per HTTP method and that handlers either return a value or write to the Express `response` directly. Both styles are supported by Fastay's route wrapper.
+
 ## Testing the Integration
 
 ### Start Your Fastay Application
@@ -347,24 +353,26 @@ Using curl or a GraphQL client:
 
 ```bash
 # Get all users
-curl -X POST http://localhost:5000/graphql \
+curl -X POST http://localhost:5000/api/graphql \
   -H "Content-Type: application/json" \
   -d '{"query": "{ users { id name email } }"}'
 
 # Create a new user
-curl -X POST http://localhost:5000/graphql \
+curl -X POST http://localhost:5000/api/graphql \
   -H "Content-Type: application/json" \
   -d '{"query": "mutation { createUser(name: \"Charlie\", email: \"charlie@example.com\") { id name email } }"}'
 
 # Get posts with their authors
-curl -X POST http://localhost:5000/graphql \
+curl -X POST http://localhost:5000/api/graphql \
   -H "Content-Type: application/json" \
   -d '{"query": "{ posts { id title author { name email } } }"}'
 ```
 
+The URL includes the Fastay base route (`/api`) followed by the route folder name (`graphql`). If you change `baseRoute` in `createApp`, adjust the URLs accordingly.
+
 ### Access GraphQL Playground
 
-In development, visit `http://localhost:5000/graphql` to access the GraphQL Playground interface.
+In development, visit `http://localhost:5000/api/graphql` to access the GraphQL Playground interface.
 
 ## Authentication Integration
 

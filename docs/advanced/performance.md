@@ -10,7 +10,7 @@ Fastay applications, like any Node.js web service, can benefit from performance 
 
 Fastay builds on Express.js, inheriting its performance characteristics while adding its own routing and middleware systems. Key performance considerations include:
 
-- **File-based routing overhead**: Automatic route discovery has minimal impact but occurs at startup
+- **File-based routing overhead**: Route discovery happens once at startup, not per request
 - **Middleware execution order**: Each middleware adds to request processing time
 - **TypeScript compilation**: Development builds use ts-node; production runs compiled JavaScript
 - **Request/response lifecycle**: Understanding where time is spent in each request
@@ -71,6 +71,8 @@ await createApp({
 });
 ```
 
+The route loader in `router.ts` imports all route files in parallel with `Promise.all`, and each route is mounted on a `Router({ mergeParams: true })`. If startup time matters, the biggest wins come from reducing what each route module imports at module scope, not from changing how Fastay itself loads routes.
+
 ## Request Processing Optimization
 
 ### Middleware Optimization
@@ -106,21 +108,15 @@ export async function optimizedAuth(
     return response.status(401).end();
   }
 
-  // Use request caching for repeated tokens
-  if (request.ip && token === request.cachedToken) {
-    request.user = request.cachedUser;
-    return next();
-  }
-
   // Only then do expensive validation
   const user = await validateToken(token);
   request.user = user;
-  request.cachedToken = token;
-  request.cachedUser = user;
 
   next();
 }
 ```
+
+The example above avoids caching user/token pairs on the request object (`request.cachedToken` / `request.cachedUser`) because those fields do not exist between requests. If you need cross-request caching, use a TTL cache keyed by token (for example, an LRU or Redis), not request-scoped fields.
 
 ### Route Handler Optimization
 
@@ -173,7 +169,7 @@ Optimize how you send responses:
 // Use appropriate status codes for faster client processing
 export async function DELETE(request: Request) {
   await itemService.delete(request.params.id);
-  return null; // 204 No Content - no body to serialize/transmit
+  return; // 204 No Content - no body to serialize/transmit
 }
 
 // Stream large responses
@@ -194,6 +190,8 @@ export async function GET(request: Request) {
 }
 ```
 
+In Fastay, a handler that returns `undefined` (or `return;`) produces a `204 No Content` response. `return null` would send the JSON body `null` with a `200`, which is not what you want for a delete.
+
 ## Concurrency and Throughput
 
 ### Connection Pooling
@@ -202,18 +200,14 @@ Configure database connection pools appropriately:
 
 ```typescript
 // src/lib/database.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../generated/prisma/client";
 
-export const db = new PrismaClient({
-  // Connection pool settings
-  datasources: {
-    db: {
-      url: process.env.DATABASE_URL,
-    },
-  },
-  // Adjust based on your database and infrastructure
-  // Defaults are usually good starting points
-});
+const connectionString = `${process.env.DATABASE_URL}`;
+
+// Prisma 8: driver adapter owns the connection pool
+const adapter = new PrismaPg({ connectionString });
+export const db = new PrismaClient({ adapter });
 
 // For raw database drivers, configure pool size
 import { Pool } from "pg";
@@ -224,6 +218,8 @@ export const pool = new Pool({
   connectionTimeoutMillis: 2000,
 });
 ```
+
+In Prisma 8, connection pooling is delegated to the driver adapter (`@prisma/adapter-pg` for PostgreSQL, `@prisma/adapter-better-sqlite3` for SQLite, and so on). The old `datasources` block is not the place to tune pooling anymore; configure the adapter or the underlying driver instead. Also note that `import { PrismaClient } from "@prisma/client"` does not resolve the generated client when `generator client` sets an `output`; import from `../generated/prisma/client` (or wherever your `output` points).
 
 ### Worker Threads for CPU-Intensive Tasks
 
@@ -326,6 +322,8 @@ export const middleware = createMiddleware({
 });
 ```
 
+The cache middleware above patches `response.json`, which only works for handlers that end up calling `response.json`. In Fastay, a handler that returns a plain object is serialized by the route wrapper (`wrapHandler`) using `res.json`, so the patch does apply — but a handler that returns a `stream`, `raw`, or `file` bypasses it. If you need caching for those response shapes, handle them explicitly in the middleware.
+
 ### Database Query Caching
 
 Cache database query results:
@@ -400,20 +398,23 @@ export async function metricsMiddleware(
   next: Next,
 ) {
   const startTime = Date.now();
+  const id = Math.random().toString(36).slice(2); // request-scoped key
 
   response.on("finish", () => {
     const duration = Date.now() - startTime;
-    requestMetrics.set(request.id, { duration, path: request.path });
+    requestMetrics.set(id, { duration, path: request.path });
 
     // Auto-clean old metrics
     setTimeout(() => {
-      requestMetrics.delete(request.id);
+      requestMetrics.delete(id);
     }, 60000); // Keep for 1 minute only
   });
 
   next();
 }
 ```
+
+`request.id` is not a native field on Fastay's `Request` (Express doesn't set one either). Generate an ID in the middleware, or read `request.headers["x-request-id"]` if you already have one from an upstream proxy.
 
 ### Stream Processing for Large Payloads
 
@@ -422,7 +423,6 @@ Process large requests and responses as streams:
 ```typescript
 // src/middlewares/streamProcessor.ts
 import { Request, Response, Next } from "@syntay/fastay";
-import { Transform } from "stream";
 
 export function streamProcessor() {
   return async function (request: Request, response: Response, next: Next) {
@@ -444,7 +444,12 @@ export function streamProcessor() {
 
       request.on("end", () => {
         try {
-          request.body = JSON.parse(body);
+          // Note: in Fastay, request.body is a Promise populated by
+          // express.json(). Manually reading the stream here conflicts
+          // with the built-in body parser. Use this pattern only for
+          // routes that opt out of express.json, or stream to a file
+          // instead of buffering.
+          (request as any).rawBody = JSON.parse(body);
           next();
         } catch (error) {
           response.status(400).json({ error: "Invalid JSON" });
@@ -459,6 +464,8 @@ export function streamProcessor() {
   };
 }
 ```
+
+By default, Fastay applies `express.json({ limit: "10mb" })` to every request. If you want to handle large JSON bodies as streams, either raise `expressOptions.jsonOptions.limit` and let the default parser handle it, or disable JSON parsing for that route and read the stream yourself. Buffering the whole body in a string defeats the point of streaming.
 
 ## Monitoring and Profiling
 
@@ -529,6 +536,8 @@ export function getMetrics() {
 }
 ```
 
+To actually run, this middleware must be registered in `src/middlewares/middleware.ts` via `createMiddleware`.
+
 ### Profiling in Production
 
 Use Node.js built-in profiler or third-party tools:
@@ -553,14 +562,16 @@ import autocannon from "autocannon";
 import { createApp } from "@syntay/fastay";
 
 async function runLoadTest() {
-  const app = await createApp({
+  const { server } = await createApp({
     apiDir: "./src/api",
     baseRoute: "/api",
     port: 0,
     mode: "test",
   });
 
-  const port = app.server.address().port;
+  // mode: "test" skips server.listen, so start it explicitly
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
 
   const result = await autocannon({
     url: `http://localhost:${port}`,
@@ -588,11 +599,13 @@ async function runLoadTest() {
     throughput: result.throughput.average,
   });
 
-  app.server.close();
+  await new Promise((resolve) => server.close(resolve));
 }
 
 runLoadTest().catch(console.error);
 ```
+
+In `mode: "test"`, Fastay does not call `server.listen`. The script above starts the underlying `server` manually on an ephemeral port and reads the assigned port from `server.address().port`.
 
 ## Production Performance Checklist
 
@@ -620,4 +633,4 @@ Performance optimization involves trade-offs:
 
 Optimize based on your specific requirements. A high-throughput API might prioritize different optimizations than a low-latency real-time service.
 
-> _Fastay builds on Node.js and Express.js, but its architecture removes many of the inefficiencies commonly found in traditional Express applications. By enforcing deterministic routing, predictable middleware execution, and a strict separation of concerns, Fastay reduces overhead and avoids common performance pitfalls present in ad-hoc Express setups.Combined with efficient middleware design, optimized database access, and appropriate caching strategies, Fastay enables consistently high performance within the Node.js ecosystem. As always, profiling should guide optimization efforts to focus on real bottlenecks rather than assumptions._
+> _Fastay builds on Node.js and Express.js, but its architecture removes many of the inefficiencies commonly found in traditional Express applications. By enforcing deterministic routing, predictable middleware execution, and a strict separation of concerns, Fastay reduces overhead and avoids common performance pitfalls present in ad-hoc Express setups. Combined with efficient middleware design, optimized database access, and appropriate caching strategies, Fastay enables consistently high performance within the Node.js ecosystem. As always, profiling should guide optimization efforts to focus on real bottlenecks rather than assumptions._

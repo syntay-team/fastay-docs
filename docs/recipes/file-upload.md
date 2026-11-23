@@ -9,13 +9,15 @@ Fastay provides straightforward handling for file uploads through its integratio
 
 ## Understanding File Uploads in Fastay
 
-File uploads in Fastay use the standard `multipart/form-data` format. Fastay automatically parses FormData requests, making uploaded files accessible through the request object. The key aspects to consider are:
+File uploads in Fastay use the standard `multipart/form-data` format. Fastay automatically parses FormData requests through a built-in Busboy-based middleware, making uploaded files accessible through `await request.formData()`. The key aspects to consider are:
 
 - **File size limits**: Prevent denial of service through large uploads
 - **File type validation**: Only accept allowed file types
 - **Secure storage**: Store files safely with proper access controls
 - **Processing**: Handle image resizing, virus scanning, or other transformations
 - **Cleanup**: Remove temporary files and manage storage quotas
+
+The `formData()` method returns an object with a browser-compatible API: `get`, `getAll`, `has`, `append`, `set`, `delete`, `entries`, plus a `raw` property exposing the parsed `fields` and `files`. Uploaded files are instances of a Fastay `File` class with `name`, `type`, `size`, `buffer`, and `arrayBuffer()`.
 
 ## Basic File Upload Implementation
 
@@ -82,6 +84,16 @@ export async function POST(request: Request) {
     },
   };
 }
+```
+
+If your app serves the `uploads` folder as static assets, remember to register it via `expressOptions.static` in `createApp`:
+
+```typescript
+await createApp({
+  expressOptions: {
+    static: { path: "uploads", options: { maxAge: "1d" } },
+  },
+});
 ```
 
 ## Comprehensive File Upload with Validation
@@ -178,7 +190,26 @@ export function fileUploadMiddleware(options: FileUploadOptions = {}) {
 }
 ```
 
-For high-throughput scenarios, prefer streaming-based approaches or specialized middleware instead of buffering files fully in memory
+Register this middleware through Fastay's middleware system, not by calling `app.use` directly:
+
+```typescript
+// src/middlewares/middleware.ts
+import { createMiddleware } from "@syntay/fastay";
+import { fileUploadMiddleware } from "./fileUpload";
+
+export const middleware = createMiddleware({
+  "/api/files": [
+    fileUploadMiddleware({
+      maxSize: 10 * 1024 * 1024,
+      allowedTypes: ["image/jpeg", "image/png", "image/gif", "application/pdf"],
+      maxFiles: 10,
+      fieldName: "files",
+    }),
+  ],
+});
+```
+
+Note that `formData()` buffers each file in memory (Busboy collects chunks and concatenates them into a `Buffer`). For high-throughput scenarios, prefer streaming-based approaches or specialized middleware instead of buffering files fully in memory.
 
 ## Secure File Storage Strategies
 
@@ -299,9 +330,11 @@ export class LocalFileStorage {
 import {
   S3Client,
   PutObjectCommand,
+  GetObjectCommand,
   DeleteObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import path from "path";
 
 export class S3FileStorage {
   private s3Client: S3Client;
@@ -500,7 +533,7 @@ Here's a complete, production-ready file upload endpoint:
 ```typescript
 // src/api/files/route.ts
 import { Request } from "@syntay/fastay";
-import { fileUploadMiddleware } from "../../middlewares/fileUpload";
+import path from "path";
 import { LocalFileStorage } from "../../utils/fileStorage";
 import { ImageProcessor } from "../../utils/imageProcessor";
 
@@ -513,28 +546,11 @@ const fileStorage = new LocalFileStorage({
 
 const imageProcessor = new ImageProcessor();
 
-// Apply file upload middleware to this route
-export const middleware = {
-  "/api/files": [
-    fileUploadMiddleware({
-      maxSize: 10 * 1024 * 1024,
-      allowedTypes: [
-        "image/jpeg",
-        "image/png",
-        "image/gif",
-        "application/pdf",
-        "application/msword",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      ],
-      maxFiles: 10,
-      fieldName: "files",
-    }),
-  ],
-};
-
 // POST /api/files - Upload files
 export async function POST(request: Request) {
   try {
+    // Files are populated by the fileUploadMiddleware registered in
+    // src/middlewares/middleware.ts for this route.
     const files = request.files || [];
     const userId = request.user?.id;
     const uploadResults = [];
@@ -742,6 +758,8 @@ export async function GET(request: Request) {
 
 ```typescript
 // src/utils/virusScanner.ts
+import fs from "fs/promises";
+
 export async function scanFileForViruses(filePath: string): Promise<boolean> {
   // In production, integrate with ClamAV or similar
   // This is a simplified example
@@ -846,6 +864,8 @@ describe("File Upload API", () => {
   });
 });
 ```
+
+Note that the default `express.json()` parser in Fastay has a `10mb` limit. This does not apply to multipart requests, which are handled by `formData()`, but the file size you allow in your own validation should stay consistent with what `formData()` can safely buffer.
 
 ## Performance Optimization
 

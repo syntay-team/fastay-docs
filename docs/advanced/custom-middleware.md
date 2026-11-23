@@ -16,6 +16,8 @@ Fastay middleware differs from raw Express.js middleware in several key ways:
 - **File-based organization**: Middleware lives in `src/middlewares/` with clear separation
 - **Explicit registration**: Middleware is mapped to specific routes in `middleware.ts`
 - **Consistent patterns**: Standardized async function signature across all middleware
+- **Automatic wrapping**: Every middleware is wrapped by Fastay's `wrapMiddleware`, which catches sync/async errors and forwards them to the error handler via `next(err)`
+- **Boot-time validation**: In development, Fastay validates each middleware and throws a `FastayMiddlewareError` if it neither calls `next()` nor returns a value
 
 ## When to Create Custom Middleware
 
@@ -58,9 +60,6 @@ export async function exampleMiddleware(
     // End the request-response cycle
     response.status(403).json({ error: "Access denied" });
   }
-
-  // 4. Post-processing logic (runs after route handler completes)
-  // Note: This only executes if next() was called
 }
 ```
 
@@ -72,7 +71,9 @@ The middleware lifecycle follows a clear flow:
 4. Middleware decides whether to continue or stop
 5. If `next()` is called, control passes forward
 6. If a response is sent, the chain stops
-7. After the route handler, middleware can further process the response
+7. After the route handler, middleware can further process the response via `response.on("finish", ...)`
+
+Note that code written **after** `next()` inside the same middleware function is not "post-processing" in the Express sense. `next()` returns immediately after handing control forward. To observe the completed response, attach a listener to `response.on("finish", ...)` instead, as shown in the logging example below. In development, Fastay also validates the middleware at load time: if it neither calls `next()` nor returns a value, boot fails with a `FastayMiddlewareError`.
 
 ## Practical Middleware Examples
 
@@ -127,6 +128,7 @@ Logging middleware captures request details for monitoring and debugging:
 ```typescript
 // src/middlewares/logger.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import crypto from "node:crypto";
 
 export async function requestLogger(
   request: Request,
@@ -169,6 +171,8 @@ export async function requestLogger(
   next();
 }
 ```
+
+`request.requestId` is not a native field on Fastay's `Request`. The middleware above adds it at runtime; if you want it typed, augment the `Request` interface (for example, with `declare module "@syntay/fastay"`). `request.ip`, `request.method`, `request.path`, and `request.get(...)` come from Express and are already typed.
 
 ### Request Validation Middleware
 
@@ -216,6 +220,8 @@ const userSchema = z.object({
 
 export const validateUser = validate(userSchema);
 ```
+
+`request.validatedData` is not a native field on Fastay's `Request`. The middleware adds it at runtime; augment the type if you want it checked.
 
 ## Conditional Middleware Execution
 
@@ -285,11 +291,11 @@ export const secureUserRoute = composeMiddlewares(
 );
 ```
 
-This pattern is especially useful when you have middleware sequences that are reused across multiple routes.
+This pattern is especially useful when you have middleware sequences that are reused across multiple routes. You can also use `composeMiddlewares(...)` directly as a single entry in the `createMiddleware` array.
 
 ## Error-Handling Middleware
 
-Error-handling middleware has a different signature—it accepts four parameters, with the error as the first argument:
+Error-handling middleware has a different signature—it accepts four parameters, with the error as the first argument. Fastay's own `wrapMiddleware` forwards errors from route handlers and middleware to this handler via `next(err)`, so you do not need to catch everything yourself:
 
 ```typescript
 // src/middlewares/errorHandler.ts
@@ -334,7 +340,7 @@ export async function errorHandler(
 }
 ```
 
-Error-handling middleware should be registered globally, not per-route:
+Error-handling middleware should be registered globally, not per-route. In Fastay, the global error handler is configured via `expressOptions.errorHandler` in `createApp`:
 
 ```typescript
 // In your main application configuration
@@ -344,6 +350,8 @@ await createApp({
   },
 });
 ```
+
+If you omit `expressOptions.errorHandler`, Fastay uses its built-in default handler, which returns a JSON `500` response and, in development, includes a `detail` field with the error message.
 
 ## Middleware Registration and Configuration
 
@@ -355,6 +363,7 @@ import { createMiddleware } from "@syntay/fastay";
 import { authMiddleware } from "./auth";
 import { requestLogger } from "./logger";
 import { validateUser } from "./validate";
+import { adminCheck } from "./conditional";
 import { rateLimiter } from "./rateLimit";
 
 export const middleware = createMiddleware({
@@ -363,11 +372,13 @@ export const middleware = createMiddleware({
 
   // Apply to specific routes
   "/api/users": [authMiddleware, validateUser],
-  "/api/admin/": [authMiddleware, adminCheck],
+
+  // Wildcards are only allowed at the end of a route
+  "/api/admin/*": [authMiddleware, adminCheck],
 
   // Apply rate limiting to public endpoints
-  "/api/auth/": [rateLimiter],
-  "/api/public/": [rateLimiter],
+  "/api/auth/*": [rateLimiter],
+  "/api/public/*": [rateLimiter],
 
   // No middleware for health checks
   "/health": [],
@@ -375,13 +386,18 @@ export const middleware = createMiddleware({
 });
 ```
 
-The order matters: middleware executes in the order it appears in the array, from first to last.
+The order matters: middleware executes in the order it appears in the array, from first to last. A few rules from the core apply:
+
+- The wildcard `*` is only supported at the end of a route (for example, `"/api/admin/*"`). `"/api/*/admin"` throws at boot.
+- Routes ending with `/` (like `"/api/admin/"`) are normalized by Fastay (the trailing slash is stripped before matching). Prefer writing `"/api/admin/*"` or `"/api/admin"` explicitly.
+- `"/api"` matches exactly `/api` (and `/api/`), not every route under `/api`. To cover everything below `/api`, use `"/api/*"`.
+- In development, Fastay validates each middleware at boot and throws `FastayMiddlewareError` if it does not call `next()` nor return a value. Use `[]` for explicit no-op routes like health checks.
 
 ## Best Practices for Custom Middleware
 
 1. **Keep middleware focused**: Each middleware should do one thing well. Combine concerns through composition, not monolithic middleware.
 
-2. **Handle errors gracefully**: Always wrap async operations in try/catch blocks and pass errors to `next(error)`.
+2. **Handle errors gracefully**: Always wrap async operations in try/catch blocks and pass errors to `next(error)`. Even though Fastay's wrapper catches thrown errors automatically, `next(error)` keeps the flow explicit.
 
 3. **Avoid side effects**: Middleware should be predictable and testable. Avoid global state or external dependencies when possible.
 

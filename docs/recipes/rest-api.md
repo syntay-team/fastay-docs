@@ -53,7 +53,7 @@ src/
     └── errors.ts
 ```
 
-This structure keeps related endpoints together and follows RESTful nesting conventions.
+This structure keeps related endpoints together and follows RESTful nesting conventions. Each `route.ts` can export one function per HTTP method, plus `ALL`/`ANY` for a method-agnostic handler and `default` as a GET fallback.
 
 ## Implementing Resource Endpoints
 
@@ -218,6 +218,8 @@ export async function DELETE(request: Request) {
   };
 }
 ```
+
+Returning `undefined` from a handler (or simply `return;`) also produces `204 No Content`, which is the same outcome as `{ status: 204 }` without a body.
 
 ## Nested Resources
 
@@ -459,6 +461,20 @@ export const validateUserCreate = validate(createUserSchema);
 export const validateUserUpdate = validate(updateUserSchema);
 ```
 
+Register these middlewares through Fastay's middleware system (`src/middlewares/middleware.ts`), not by writing them inside the route file:
+
+```typescript
+// src/middlewares/middleware.ts
+import { createMiddleware } from "@syntay/fastay";
+import { validateUserCreate, validateUserUpdate } from "./validation";
+import { authenticate } from "./auth";
+
+export const middleware = createMiddleware({
+  "/api/users": [validateUserCreate],
+  "/api/users/*": [authenticate, validateUserUpdate],
+});
+```
+
 ## Consistent Response Formatting
 
 Create response utilities for consistent API responses:
@@ -588,7 +604,7 @@ export function errorHandler(
       },
       meta: {
         timestamp: new Date().toISOString(),
-        requestId: request.requestId,
+        requestId: request.headers["x-request-id"],
       },
     });
   }
@@ -614,12 +630,14 @@ export function errorHandler(
     },
     meta: {
       timestamp: new Date().toISOString(),
-      requestId: request.requestId,
+      requestId: request.headers["x-request-id"],
       ...(!isProduction && { stack: error.stack }),
     },
   });
 }
 ```
+
+To use a custom handler, pass it via `expressOptions.errorHandler` in `createApp`. If you omit it, Fastay's default JSON error handler is used, and in development it adds a `detail` field with the error message.
 
 ## Authentication and Authorization
 
@@ -802,9 +820,8 @@ Putting it all together for a blog API:
 
 ```typescript
 // src/api/posts/route.ts
-import { Request } from "@syntay/fastay";
+import { Request, Response } from "@syntay/fastay";
 import { PostService } from "@/services/post-service";
-import { validatePostCreate } from "@/middlewares/validation";
 import { successResponse } from "@/utils/response";
 import { parsePagination, buildPaginationHeaders } from "@/utils/pagination";
 
@@ -935,6 +952,8 @@ describe("Users API", () => {
   });
 });
 ```
+
+Setting `mode: "test"` skips `server.listen`, so `createApp` resolves immediately with the Express app ready for `supertest`.
 
 ## REST API Best Practices Summary
 

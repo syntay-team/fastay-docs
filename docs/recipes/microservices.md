@@ -103,12 +103,13 @@ export class ServiceClient {
 }
 
 // Service-specific clients
+// Note: default ports differ from Fastay's own default (5000).
 export const userServiceClient = new ServiceClient(
-  process.env.USER_SERVICE_URL || "http://user-service:3000",
+  process.env.USER_SERVICE_URL || "http://user-service:5000",
 );
 
 export const orderServiceClient = new ServiceClient(
-  process.env.ORDER_SERVICE_URL || "http://order-service:3001",
+  process.env.ORDER_SERVICE_URL || "http://order-service:5001",
 );
 ```
 
@@ -208,7 +209,7 @@ function forwardRequest(serviceClient: ServiceClient, request: Request) {
     "X-Correlation-ID":
       request.headers["x-correlation-id"] || crypto.randomUUID(),
     // Add request ID
-    "X-Request-ID": request.requestId,
+    "X-Request-ID": request.headers["x-request-id"],
     // Service mesh headers
     "X-Service-Version": process.env.SERVICE_VERSION,
   };
@@ -221,6 +222,8 @@ function forwardRequest(serviceClient: ServiceClient, request: Request) {
   });
 }
 ```
+
+Note that `request.requestId` is not part of Fastay's `Request` by default. It is only populated if you register a middleware that sets it (for example, the `tracingMiddleware` later in this guide). To stay safe, use `request.headers["x-request-id"]` or generate an ID in the middleware.
 
 ## Service Discovery
 
@@ -237,15 +240,15 @@ export class ServiceRegistry {
     // Default services for development
     this.services.set(
       "user-service",
-      process.env.USER_SERVICE_URL || "http://localhost:3001",
+      process.env.USER_SERVICE_URL || "http://localhost:5001",
     );
     this.services.set(
       "order-service",
-      process.env.ORDER_SERVICE_URL || "http://localhost:3002",
+      process.env.ORDER_SERVICE_URL || "http://localhost:5002",
     );
     this.services.set(
       "payment-service",
-      process.env.PAYMENT_SERVICE_URL || "http://localhost:3003",
+      process.env.PAYMENT_SERVICE_URL || "http://localhost:5003",
     );
   }
 
@@ -311,7 +314,7 @@ export function loadConfig(): ServiceConfig {
   return {
     name: process.env.SERVICE_NAME || "unknown-service",
     version: process.env.SERVICE_VERSION || "1.0.0",
-    port: parseInt(process.env.PORT || "3000"),
+    port: parseInt(process.env.PORT || "5000"),
     database: process.env.DATABASE_URL
       ? {
           url: process.env.DATABASE_URL,
@@ -319,8 +322,8 @@ export function loadConfig(): ServiceConfig {
         }
       : undefined,
     services: {
-      "user-service": process.env.USER_SERVICE_URL || "http://localhost:3001",
-      "order-service": process.env.ORDER_SERVICE_URL || "http://localhost:3002",
+      "user-service": process.env.USER_SERVICE_URL || "http://localhost:5001",
+      "order-service": process.env.ORDER_SERVICE_URL || "http://localhost:5002",
     },
   };
 }
@@ -528,6 +531,8 @@ async function checkDependencies() {
 }
 ```
 
+Fastay also registers a health check automatically at `${baseRoute}/health` (default `/api/health`) that returns `{"ok":true}`. The example above is a richer, service-specific version, and it lives at `/api/health` only if you put it under `src/api/health/route.ts`. Make sure the URL paths you probe in `checkDependencies()` match where each service exposes its health route.
+
 ## Deployment Considerations
 
 ### Docker Configuration
@@ -553,8 +558,8 @@ COPY dist ./dist/
 # Generate Prisma client if using database
 RUN npx prisma generate
 
-# Expose port
-EXPOSE 3000
+# Expose port (matches Fastay's default)
+EXPOSE 5000
 
 # Start the application
 CMD ["node", "dist/index.js"]
@@ -570,7 +575,7 @@ services:
   user-service:
     build: ./user-service
     ports:
-      - "3001:3000"
+      - "5001:5000"
     environment:
       - NODE_ENV=development
       - DATABASE_URL=postgresql://user:pass@user-db:5432/userdb
@@ -582,11 +587,11 @@ services:
   order-service:
     build: ./order-service
     ports:
-      - "3002:3000"
+      - "5002:5000"
     environment:
       - NODE_ENV=development
       - DATABASE_URL=postgresql://user:pass@order-db:5432/orderdb
-      - USER_SERVICE_URL=http://user-service:3000
+      - USER_SERVICE_URL=http://user-service:5000
     depends_on:
       - order-db
       - user-service
@@ -594,11 +599,11 @@ services:
   api-gateway:
     build: ./api-gateway
     ports:
-      - "3000:3000"
+      - "5000:5000"
     environment:
       - NODE_ENV=development
-      - USER_SERVICE_URL=http://user-service:3000
-      - ORDER_SERVICE_URL=http://order-service:3000
+      - USER_SERVICE_URL=http://user-service:5000
+      - ORDER_SERVICE_URL=http://order-service:5000
     depends_on:
       - user-service
       - order-service
@@ -684,18 +689,31 @@ import { userServiceClient } from "../../src/lib/http-client";
 
 describe("Order-User Service Integration", () => {
   let orderServiceApp: any;
+  let orderServiceServer: any;
+  let orderServicePort: number;
 
   beforeAll(async () => {
-    // Start order service
-    orderServiceApp = await createApp({
+    // Start order service without blocking on server.listen
+    const result = await createApp({
       port: 0,
       apiDir: "./src/api",
       mode: "test",
     });
+    orderServiceApp = result.app;
+    orderServiceServer = result.server;
+
+    // With mode "test", Fastay skips server.listen. Start it ourselves
+    // on an ephemeral port so we can exercise real HTTP calls.
+    await new Promise<void>((resolve) => {
+      orderServiceServer.listen(0, () => resolve());
+    });
+    orderServicePort = (orderServiceServer.address() as any).port;
   });
 
   afterAll(async () => {
-    await orderServiceApp.server.close();
+    await new Promise<void>((resolve) =>
+      orderServiceServer.close(() => resolve()),
+    );
   });
 
   it("should create order for valid user", async () => {
@@ -707,7 +725,7 @@ describe("Order-User Service Integration", () => {
 
     // Then create order via order service
     const orderResponse = await fetch(
-      `http://localhost:${orderServiceApp.port}/api/orders`,
+      `http://localhost:${orderServicePort}/api/orders`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -726,6 +744,8 @@ describe("Order-User Service Integration", () => {
   });
 });
 ```
+
+In the original example, `createApp({ mode: "test" })` skips `server.listen`, so nothing was actually listening on `orderServiceApp.port`. The updated example explicitly starts the underlying `server` on an ephemeral port and reads the assigned port from `server.address()`.
 
 ## Resilience Patterns
 
@@ -833,11 +853,12 @@ export async function retry<T>(
 
 ### Distributed Tracing
 
-Implement tracing across service boundaries:
+Implement tracing across service boundaries. The middleware below uses Fastay's `wrapMiddleware` contract: it mutates the request and calls `next()`, and any thrown error is forwarded to the global handler automatically.
 
 ```typescript
 // src/middlewares/tracing.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import crypto from "node:crypto";
 
 export function tracingMiddleware(
   request: Request,
@@ -854,6 +875,7 @@ export function tracingMiddleware(
     spanId,
     parentSpanId: request.headers["x-parent-span-id"],
   };
+  request.requestId = traceId;
 
   // Add to response
   response.setHeader("X-Trace-ID", traceId);
@@ -866,11 +888,13 @@ export function tracingMiddleware(
     "X-Parent-Span-ID": spanId,
   };
 
-  // Log with trace context
-  request.logger = logger.child({ traceId, spanId });
-
   next();
 }
+
+// Register it globally in src/middlewares/middleware.ts
+// export const middleware = createMiddleware({
+//   "/": [tracingMiddleware],
+// });
 
 // Use in HTTP client
 export class ServiceClient {
@@ -884,6 +908,8 @@ export class ServiceClient {
   }
 }
 ```
+
+If your `ServiceClient` needs the trace headers from the current request, pass them explicitly from the route handler (for example, `client.get(path, { headers: request.traceHeaders })`) or use `AsyncLocalStorage`. Fastay does not set `request.requestId`, `request.traceContext`, `request.traceHeaders`, or `request.logger` by default; those come from this middleware.
 
 ## Best Practices for Fastay Microservices
 

@@ -307,9 +307,9 @@ void (async () => {
         }
 
         // Handle Fastay-specific errors
-        if (error.name === "FastayError") {
-          return response.status(error.statusCode || 500).json({
-            error: "FASTAY_ERROR",
+        if (error.name === "FastayMiddlewareError") {
+          return response.status(500).json({
+            error: "FASTAY_MIDDLEWARE_ERROR",
             message: error.message,
           });
         }
@@ -339,6 +339,8 @@ void (async () => {
 })();
 ```
 
+The custom `errorHandler` replaces Fastay's built-in default handler. If you omit it, Fastay uses an optimized default handler that returns a JSON `500` response and, in development, includes the error `detail`.
+
 ### Error Handler with Monitoring Integration
 
 In production applications, you'll want to integrate with error monitoring services:
@@ -366,8 +368,6 @@ export function errorHandler(
       message: error.message,
       stack: error.stack,
     },
-    requestBody:
-      process.env.NODE_ENV === "development" ? request.body : undefined,
   };
 
   // Log to console in development
@@ -464,24 +464,13 @@ export function errorContext(request: Request, response: Response, next: Next) {
 
 ### Async Error Wrapper Middleware
 
-For middleware that performs async operations, you need proper error handling:
+Fastay middleware is already wrapped by the framework. `wrapMiddleware` catches synchronous and asynchronous errors thrown inside your middleware and forwards them to the global error handler through `next(err)`. Because of that, you do not need to create your own async wrapper for Fastay middleware:
 
 ```typescript
-// src/middlewares/asyncHandler.ts
+// src/middlewares/auth.ts
 import { Request, Response, Next } from "@syntay/fastay";
 
-/**
- * Wraps async middleware functions to ensure errors are caught
- * and passed to the error handling middleware
- */
-export function asyncHandler(fn: Function) {
-  return function (request: Request, response: Response, next: Next) {
-    Promise.resolve(fn(request, response, next)).catch(next);
-  };
-}
-
-// Usage example
-export const authMiddleware = asyncHandler(async function (
+export async function authMiddleware(
   request: Request,
   response: Response,
   next: Next
@@ -492,23 +481,20 @@ export const authMiddleware = asyncHandler(async function (
     throw new AuthenticationError("No authentication token provided");
   }
 
-  try {
-    const decoded = verifyJwtToken(token);
-    request.user = await database.users.findUnique({
-      where: { id: decoded.userId },
-    });
+  const decoded = verifyJwtToken(token);
+  request.user = await database.users.findUnique({
+    where: { id: decoded.userId },
+  });
 
-    if (!request.user) {
-      throw new AuthenticationError("User not found");
-    }
-
-    next();
-  } catch (error) {
-    // Re-throw as AuthenticationError for consistent handling
-    throw new AuthenticationError("Invalid or expired token");
+  if (!request.user) {
+    throw new AuthenticationError("User not found");
   }
-});
+
+  next();
+}
 ```
+
+Additionally, in development Fastay validates every middleware at load time. If a middleware does not call `next()` and does not `return` a value, Fastay throws a `FastayMiddlewareError` during boot with the middleware source and instructions on how to fix it. This prevents the request pipeline from silently stalling.
 
 ## Validation Error Handling
 
@@ -679,6 +665,8 @@ export function productionErrorHandler(
 }
 ```
 
+Fastay itself already follows this split. The built-in default error handler returns a JSON `500` response and, when `NODE_ENV` is `development`, adds a `detail` field with the error message. The framework's dedicated `errorHandler` utility (in `src/error-handler.ts`) goes further and, in development, also logs the file, line and column of the error, plus the offending code snippet, and exposes `message`, `stack` and `location` in the JSON body. In production it only logs a minimal line and keeps the response free of internal details.
+
 ## Best Practices for Error Handling
 
 ### 1. Use Descriptive Error Codes
@@ -760,6 +748,8 @@ export async function GET() {
   }
 }
 ```
+
+Note that Fastay's route wrapper (`wrapHandler`) already catches thrown errors from your handler and forwards them via `next(err)`, so throwing inside a route is safe. The try/catch is only needed when you want to transform the error before it reaches the global handler.
 
 ### 4. Log Appropriately Based on Environment
 

@@ -38,6 +38,8 @@ if (process.env.NODE_ENV === "production") {
 }
 ```
 
+Beyond `NODE_ENV`, Fastay also looks at the `mode` option passed to `createApp` (`"dev"`, `"prod"`, or `"test"`). In `"prod"` mode — or when `NODE_ENV=production` — the default `apiDir` becomes `dist/api` and auto-discovered middlewares are loaded from `dist/middlewares`. Set `mode: "prod"` explicitly in production to avoid surprises if `NODE_ENV` is not set by your host.
+
 ## Build and Run Workflow
 
 Fastay application need compilation before running in production.
@@ -61,6 +63,8 @@ npm run start
 ```
 
 In production, you should run the compiled JavaScript, not use `ts-node` or development tools. This provides better performance and stability.
+
+If your build outputs routes to `dist/api` and middlewares to `dist/middlewares`, Fastay picks them up automatically in `mode: "prod"`. If your `outDir` in `fastay.config.json` is different, pass `apiDir` explicitly to `createApp`.
 
 ## Deployment Environments
 
@@ -134,6 +138,10 @@ Production applications need to handle failures gracefully and provide observabi
 
 Configure your process manager to restart the application if it crashes. Both PM2 and systemd support this with `Restart=on-failure` or similar configurations.
 
+### Health Check Endpoint
+
+Fastay registers a health check automatically at `${baseRoute}/health` (for example, `/api/health` when `baseRoute` is `/api`). It returns `{"ok":true}` and is a good target for your load balancer or orchestrator readiness/liveness probes. If you need a richer payload (uptime, memory, dependency checks), add your own route under a different path (for example, `src/api/status/route.ts`) to avoid shadowing the built-in handler.
+
 ### Logging Strategy
 
 Fastay applications should log to standard output (stdout) and standard error (stderr). In production:
@@ -153,15 +161,24 @@ When your application receives a shutdown signal (like from a process manager or
 3. Clean up resources (database connections, etc.)
 4. Exit cleanly
 
-Fastay inherits Express.js's graceful shutdown behavior. For custom cleanup, listen for the shutdown signal:
+Fastay inherits Express.js's graceful shutdown behavior. For custom cleanup, listen for the shutdown signal. Note that `createApp` returns `{ app, server }`, and it is the `server` (the underlying `http.Server`) that you close:
 
 ```typescript
-process.on("SIGTERM", () => {
-  // Clean up resources before shutting down
-  server.close(() => {
-    process.exit(0);
+import { createApp } from "@syntay/fastay";
+
+void (async () => {
+  const { server } = await createApp({
+    /* config */
   });
-});
+
+  process.on("SIGTERM", () => {
+    // Stop accepting new connections and finish in-flight requests
+    server.close(() => {
+      // Clean up resources here (database pool, etc.)
+      process.exit(0);
+    });
+  });
+})();
 ```
 
 ## What Fastay Does Not Handle
@@ -187,11 +204,14 @@ These infrastructure concerns belong to your deployment environment, not your Fa
 Before deploying your Fastay application:
 
 - [ ] Set `NODE_ENV=production`
+- [ ] Set `mode: "prod"` in `createApp` (or ensure `NODE_ENV=production` is present at runtime)
 - [ ] Configure all required environment variables
 - [ ] Run `npm run build` to compile TypeScript
+- [ ] Confirm routes are emitted under `dist/api` (or pass `apiDir` explicitly)
 - [ ] Test the built application locally with `npm run start`
 - [ ] Set up a process manager (PM2 or systemd)
 - [ ] Configure a reverse proxy for HTTPS and static files
+- [ ] Point readiness/liveness probes at `${baseRoute}/health`
 - [ ] Set up logging and monitoring
 - [ ] Implement a deployment rollback strategy
 

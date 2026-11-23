@@ -16,7 +16,7 @@ Monitoring Fastay applications involves tracking multiple aspects:
 - **External dependencies**: Database performance, third-party API health
 - **Infrastructure**: Server health, container orchestration, load balancing
 
-Fastay's middleware-based architecture makes it particularly suitable for implementing comprehensive monitoring through middleware that captures request-level data.
+Fastay's middleware-based architecture makes it particularly suitable for implementing comprehensive monitoring through middleware that captures request-level data. All middleware registered through `createMiddleware` is wrapped by Fastay's `wrapMiddleware`, so thrown errors inside a monitoring middleware are forwarded to the global error handler instead of silently breaking the request pipeline.
 
 ## Structured Logging Implementation
 
@@ -67,9 +67,9 @@ export const logger = winston.createLogger({
 
 // Log streaming for external log aggregation
 if (process.env.LOGSTASH_HOST) {
-  const transports = require("winston-logstash-transport").LogstashTransport;
+  const { LogstashTransport } = await import("winston-logstash-transport");
   logger.add(
-    new transports({
+    new LogstashTransport({
       host: process.env.LOGSTASH_HOST,
       port: parseInt(process.env.LOGSTASH_PORT || "5000"),
       mode: "tcp",
@@ -77,6 +77,8 @@ if (process.env.LOGSTASH_HOST) {
   );
 }
 ```
+
+The dynamic import at the bottom avoids a hard dependency on `winston-logstash-transport` when you don't use Logstash. If you call this from a CommonJS context, keep it as a top-level `require` inside an `if` block instead.
 
 ## Request-Level Metrics Collection
 
@@ -186,12 +188,24 @@ function calculatePercentile(values: number[], percentile: number): number {
 }
 ```
 
-## Health Check Endpoints
-
-Fastay applications should expose health endpoints for infrastructure monitoring:
+The `metricsMiddleware` above must be registered in `src/middlewares/middleware.ts` to actually run. For example:
 
 ```typescript
-// src/api/health/route.ts
+// src/middlewares/middleware.ts
+import { createMiddleware } from "@syntay/fastay";
+import { metricsMiddleware } from "./metrics";
+
+export const middleware = createMiddleware({
+  "/api/*": [metricsMiddleware],
+});
+```
+
+## Health Check Endpoints
+
+Fastay already registers a health check automatically at `${baseRoute}/health` (for example, `/api/health`) that returns `{"ok":true}`. That built-in endpoint is intentionally minimal, so it is a good target for load balancer readiness/liveness probes. If you want a richer payload (dependency checks, uptime, version), expose it under a different path to avoid shadowing the built-in handler:
+
+```typescript
+// src/api/status/route.ts
 import { Request } from "@syntay/fastay";
 
 export async function GET(request: Request) {
@@ -251,7 +265,7 @@ async function checkExternalApi() {
   const start = Date.now();
   try {
     const response = await fetch("https://api.example.com/health", {
-      timeout: 5000,
+      signal: AbortSignal.timeout(5000),
     });
     const latency = Date.now() - start;
     return {
@@ -265,6 +279,8 @@ async function checkExternalApi() {
 }
 ```
 
+Note that `fetch` does not accept a `timeout` option; use `AbortSignal.timeout(ms)` (as above) or an `AbortController`.
+
 ## Distributed Tracing
 
 For microservices architectures, implement distributed tracing:
@@ -272,6 +288,7 @@ For microservices architectures, implement distributed tracing:
 ```typescript
 // src/middlewares/tracing.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import crypto from "node:crypto";
 
 export function tracingMiddleware(
   request: Request,
@@ -293,27 +310,6 @@ export function tracingMiddleware(
   // Add trace headers to response
   response.setHeader("X-Trace-ID", traceId);
   response.setHeader("X-Span-ID", spanId);
-
-  // Log with trace context
-  const originalLog = console.log;
-  const originalError = console.error;
-
-  // Patch console methods to include trace context
-  if (request.traceContext.sampled) {
-    console.log = (...args) => {
-      originalLog(`[${traceId}:${spanId}]`, ...args);
-    };
-
-    console.error = (...args) => {
-      originalError(`[${traceId}:${spanId}]`, ...args);
-    };
-  }
-
-  // Restore console methods after request
-  response.on("finish", () => {
-    console.log = originalLog;
-    console.error = originalError;
-  });
 
   // Propagate trace headers to downstream services
   request.traceHeaders = {
@@ -341,6 +337,8 @@ export function tracedFetch(url: string, options: RequestInit = {}) {
   };
 }
 ```
+
+`request.traceContext` and `request.traceHeaders` are not native fields on Fastay's `Request`; the middleware above adds them at runtime. If you want them typed, augment the `Request` interface. Patching `console.log`/`console.error` globally (as some tracing examples do) is fragile with concurrent requests; prefer passing `request.traceContext` explicitly to your logger, as in the log correlation example below.
 
 ## Alerting Configuration
 
@@ -474,6 +472,8 @@ fastay_response_time_seconds_p99 ${metrics.p99ResponseTime / 1000}
 }
 ```
 
+`/api/metrics` should be protected (for example, via `authMiddleware` + `requireRole(["admin"])` in `src/middlewares/middleware.ts`) or limited to your monitoring network. Fastay does not restrict access to routes by default.
+
 ## Real-Time Monitoring Dashboard
 
 Create a simple real-time monitoring endpoint:
@@ -529,6 +529,8 @@ export async function GET(request: Request) {
 }
 ```
 
+The `request.user?.role` check only works if an authentication middleware has populated `request.user` for this route. Register `authMiddleware` + `requireRole(["admin"])` for `/api/admin/*` in `src/middlewares/middleware.ts` so the guard is enforced before the handler runs.
+
 ## Log Correlation and Analysis
 
 Implement log correlation for easier debugging:
@@ -536,6 +538,7 @@ Implement log correlation for easier debugging:
 ```typescript
 // src/middlewares/logCorrelation.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import crypto from "node:crypto";
 
 export function logCorrelationMiddleware(
   request: Request,
@@ -605,6 +608,8 @@ export async function GET(request: Request) {
   }
 }
 ```
+
+`request.correlationId`, `request.requestId`, and `request.logger` are not native fields on Fastay's `Request`. They are added by this middleware. Augment `Request` if you want type safety in handlers.
 
 ## Monitoring Configuration Best Practices
 
@@ -705,7 +710,7 @@ Before deploying to production, ensure:
 
 - [ ] **Structured logging** implemented with Winston or similar
 - [ ] **Request metrics** captured for performance analysis
-- [ ] **Health endpoints** exposed for infrastructure monitoring
+- [ ] **Health endpoints** exposed for infrastructure monitoring (the built-in `${baseRoute}/health` covers basic probes; add a richer `/status` if needed)
 - [ ] **Error tracking** integrated (Sentry, Rollbar, etc.)
 - [ ] **Alerting configured** for critical conditions
 - [ ] **Log correlation** implemented for distributed tracing

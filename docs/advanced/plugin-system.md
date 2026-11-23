@@ -24,6 +24,7 @@ Middleware is Fastay's primary extension mechanism. You can create configurable 
 ```typescript
 // extensions/request-id.ts
 import { Request, Response, Next } from "@syntay/fastay";
+import crypto from "node:crypto";
 
 export interface RequestIdOptions {
   headerName?: string;
@@ -55,17 +56,22 @@ export function requestIdExtension(options: RequestIdOptions = {}) {
 export const requestId = requestIdExtension();
 ```
 
+`request.requestId` is not a native field on Fastay's `Request`. The middleware above adds it at runtime; augment the `Request` interface if you want it typed in route handlers. Also note that, for a middleware to run, it must be registered through `createMiddleware` in `src/middlewares/middleware.ts`, which Fastay loads automatically at boot.
+
 This pattern creates a reusable middleware extension that can be configured differently in each application. Usage is straightforward:
 
 ```typescript
 // In your middleware.ts
+import { createMiddleware } from "@syntay/fastay";
 import { requestId } from "../extensions/request-id";
 
 export const middleware = createMiddleware({
-  "/api": [requestId({ headerName: "X-Correlation-ID" })],
+  "/api/*": [requestId({ headerName: "X-Correlation-ID" })],
   // ... other middleware
 });
 ```
+
+Note that `"/api"` matches exactly `/api` (and `/api/`), not every route under `/api`. Use `"/api/*"` to cover the whole prefix.
 
 ## Building Configuration-Driven Extensions
 
@@ -120,12 +126,10 @@ export function rateLimiterExtension(options: RateLimiterOptions) {
 
 ## Adding Routes as Extensions
 
-Sometimes extensions need to add their own API routes. Since Fastay exposes the underlying Express application, you can add routes programmatically:
+Sometimes extensions need to add their own API routes. Since Fastay exposes the underlying Express application from `createApp`, you can add routes programmatically after the app is created:
 
 ```typescript
 // extensions/health-check.ts
-import { createApp } from "@syntay/fastay";
-
 export function healthCheckExtension(options?: {
   path?: string;
   includeDetails?: boolean;
@@ -136,7 +140,7 @@ export function healthCheckExtension(options?: {
     // This function can be called after createApp
     setup: (expressApp: any) => {
       expressApp.get(path, async (req: any, res: any) => {
-        const healthInfo = {
+        const healthInfo: Record<string, any> = {
           status: "healthy",
           timestamp: new Date().toISOString(),
           uptime: process.uptime(),
@@ -164,15 +168,19 @@ import { createApp } from "@syntay/fastay";
 import { healthCheckExtension } from "./extensions/health-check";
 
 void (async () => {
-  const app = await createApp({
+  const { app } = await createApp({
     // ... your Fastay configuration
   });
 
   // Add health check routes to the Express app
   const healthCheck = healthCheckExtension({ includeDetails: true });
-  healthCheck.setup(app.expressApp);
+  healthCheck.setup(app);
 })();
 ```
+
+`createApp` returns `{ app, server }`. The Express app is `app`, not `app.expressApp`. Note that Fastay already registers a minimal health check at `${baseRoute}/health` (for example, `/api/health`) returning `{"ok":true}`; if you want full control over `/health`, pick a different path or don't rely on the built-in endpoint.
+
+Also be aware that adding routes directly to the Express `app` bypasses Fastay's file-based routing and its `wrapHandler`. That's fine for infrastructure endpoints, but prefer `src/api/...` route files for anything that needs to share Fastay's handler semantics (returning objects, `undefined` → 204, `FastayResponse` shapes).
 
 ## Creating Service-Based Extensions
 
@@ -236,6 +244,7 @@ Extensions work best when they're independent and composable. Instead of buildin
 
 ```typescript
 // In your main application configuration
+import { createMiddleware } from "@syntay/fastay";
 import { requestId } from "./extensions/request-id";
 import { rateLimiterExtension } from "./extensions/rate-limiter";
 import { EmailService } from "./extensions/email-service";
@@ -252,11 +261,11 @@ const emailService = new EmailService({
 
 // Use in Fastay configuration
 export const middleware = createMiddleware({
-  "/api/auth": [
+  "/api/auth/*": [
     requestId(),
     rateLimiter, // Apply rate limiting to auth endpoints
   ],
-  "/api/public": [
+  "/api/public/*": [
     requestId(),
     // No rate limiting for public endpoints
   ],
@@ -456,7 +465,7 @@ const extensionsConfig = {
 For advanced cases, use a lightweight DI container:
 
 ```typescript
-import { createContainer } from "awilix";
+import { createContainer, asValue, asFunction } from "awilix";
 
 const container = createContainer();
 

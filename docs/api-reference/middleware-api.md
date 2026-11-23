@@ -5,7 +5,7 @@ description: "Official API reference for Fastay's middleware system, including t
 
 # Middleware API
 
-Fastay's middleware system provides a structured way to intercept and process HTTP requests before they reach route handlers. This reference documents the official middleware API contract.
+Fastay's middleware system intercepts and processes HTTP requests before they reach route handlers. This reference documents the middleware contract, matching rules, and execution order.
 
 ## Type Definitions
 
@@ -13,8 +13,7 @@ Fastay's middleware system provides a structured way to intercept and process HT
 
 ```typescript
 /**
- * Official Fastay middleware function signature.
- * Receives Request, Response, and Next function parameters.
+ * Fastay middleware function signature.
  */
 type Middleware = (
   request: Request,
@@ -27,8 +26,7 @@ type Middleware = (
 
 ```typescript
 /**
- * Control function passed to middleware to continue execution.
- * Fastay supports standard Express.js next() semantics.
+ * Continues execution to the next middleware or route handler.
  */
 type Next = () => void;
 ```
@@ -37,8 +35,7 @@ type Next = () => void;
 
 ```typescript
 /**
- * Error-handling middleware signature (four parameters).
- * Must be registered via expressOptions.errorHandler in createApp.
+ * Error-handling middleware. Register it via expressOptions.errorHandler.
  */
 type ErrorMiddleware = (
   error: Error,
@@ -52,195 +49,268 @@ type ErrorMiddleware = (
 
 ```typescript
 /**
- * Configuration structure for middleware registration.
  * Keys are route patterns, values are middleware arrays.
  */
 type MiddlewareMap = Record<string, Middleware[]>;
 ```
 
-## Middleware Registration
+## Registration
 
-### Using createApp
-
-Middleware is registered through the `createApp` function's `middlewares` option:
+### Via createApp
 
 ```typescript
 import { createApp } from "@syntay/fastay";
-import { auth, logger } from "./middlewares";
+import { auth, adminOnly, logger } from "./middlewares";
 
 await createApp({
   apiDir: "./src/api",
   baseRoute: "/api",
   middlewares: {
     "/api/users": [auth],
-    "/api/admin": [auth, adminOnly],
-    "/api": [logger],
+    "/api/admin/*": [auth, adminOnly],
+    "/api/*": [logger],
   },
 });
 ```
 
-### createMiddleware Function
+### Via createMiddleware
 
-```typescript
-/**
- * Creates a middleware configuration object.
- * @param config - Object mapping route patterns to middleware arrays
- * @returns MiddlewareMap ready for use with createApp
- */
-function createMiddleware(config: MiddlewareMap): MiddlewareMap;
-```
-
-**Example**:
+`createMiddleware` is the loader used by Fastay's auto-discovery. Export the result from `src/middlewares/middleware.ts`; Fastay registers it during boot.
 
 ```typescript
 import { createMiddleware } from "@syntay/fastay";
 
 export const middleware = createMiddleware({
-  "/api/users": [auth],
-  "/": [requestLogger],
+  "/api/hello": [helloMiddleware],
+  "/api/whoami": [bad],
+
+  // Each dashboard level has its own guard, no inheritance
+  "/api/dashboard/user": [userAuth],
+  "/api/dashboard/*": [dashboardAuth],
+  "/api/dashboard/user/profile": [profileAuth],
 });
 ```
+
+`createMiddleware` returns a function `(app) => void`, not a `MiddlewareMap`. Fastay calls it during boot; you do not call `app.use` yourself.
+
+## Path Matching
+
+Matching is **exact by default**. Wildcards are explicit.
+
+| Pattern        | Matches                                       | Does not match   |
+| -------------- | --------------------------------------------- | ---------------- |
+| `/api/users`   | `/api/users`, `/api/users/`                   | `/api/users/123` |
+| `/api/users/*` | `/api/users`, `/api/users/`, `/api/users/123` | `/other`         |
+| `/api/*/admin` | rejected at boot                              | —                |
+
+Rules:
+
+- **Exact match** — a pattern without `*` matches only its own path (and the trailing-slash variant).
+- **Wildcard suffix** — a pattern ending in `/*` matches the base path and everything below it.
+- **`*` must be at the end** — `"/api/*/admin"` throws at boot.
+- **Trailing slashes are normalized** — `"/api/users/"` and `"/api/users"` are equivalent.
+
+### No inheritance by default
+
+`"/api/dashboard"` does **not** run for `/api/dashboard/user`. If you want a guard to run for every path under a prefix, use an explicit wildcard:
+
+```typescript
+createMiddleware({
+  "/api/dashboard/*": [dashboardAuth], // runs for /api/dashboard and below
+  "/api/dashboard/user": [userAuth], // runs only for /api/dashboard/user
+  "/api/dashboard/user/profile": [profileAuth], // runs only for /api/dashboard/user/profile
+});
+```
+
+For `GET /api/dashboard/user/profile`, the execution order is:
+
+1. `dashboardAuth` (wildcard, matches the prefix)
+2. `userAuth` (exact, does not match `/api/dashboard/user/profile`)
+3. `profileAuth` (exact, matches)
+
+`userAuth` is skipped because its pattern is exact and does not cover the profile path. This is the intended behavior: each level declares its own guard.
 
 ## Execution Order
 
-Middleware executes in this guaranteed order:
+For a single request, middleware runs in this order:
 
-1. **Global Express middlewares** (configured via `expressOptions.middlewares`)
-2. **Route-specific Fastay middlewares** (configured via `middlewares` option)
-3. **Route handler** (from file-based routing)
+1. Cookies middleware (creates `request.cookies`).
+2. CORS handler (if `enableCors` is set).
+3. `formDataMiddleware`.
+4. Fastay `middlewares` from `createApp`.
+5. Auto-loaded `src/middlewares/middleware.ts`.
+6. Health check route (`${baseRoute}/health`).
+7. Body parsers (`express.json`, `express.urlencoded`).
+8. Static folders (in order).
+9. `expressOptions.middlewares`.
+10. `X-Powered-By` middleware.
+11. Route handler.
 
-Within route-specific middleware, execution follows pattern specificity, then definition order.
+Within a `middlewares` map, entries run in **declaration order** (the order of keys in the object). There is no implicit specificity sorting: the first declared pattern that matches runs first.
 
-### Example Execution Flow
+### Example execution flow
 
 ```typescript
-// Configuration
 export const middleware = createMiddleware({
-  "/api/users": [auth, validate], // 1. Exact match middleware
-  "/api": [logger], // 2. Wildcard middleware
-  "/": [requestId], // 3. Global middleware
+  "/api/dashboard/*": [dashboardAuth], // declared first, runs first
+  "/api/dashboard/user": [userAuth], // declared second
+  "/api/dashboard/user/profile": [profileAuth], // declared third
 });
-
-// Request to /api/users executes:
-// 1. Express global middlewares
-// 2. auth middleware
-// 3. validate middleware
-// 4. logger middleware
-// 5. requestId middleware
-// 6. Route handler
 ```
 
-## Middleware Context Contract
+Request `GET /api/dashboard/user/profile`:
 
-### Request Object
+- `dashboardAuth` runs (wildcard match).
+- `userAuth` does not run (exact match on `/api/dashboard/user`, request is `/api/dashboard/user/profile`).
+- `profileAuth` runs (exact match).
 
-Middleware receives the Fastay Request object (extends Express.js Request). Middleware may add properties to the request object, but Fastay does not enforce any schema for these additions.
+Request `GET /api/dashboard/user`:
 
-**Note**: Properties added to request objects are not type-safe by default. Users should implement their own type declarations if needed.
+- `dashboardAuth` runs.
+- `userAuth` runs.
+- `profileAuth` does not run.
 
-### Response Object
+Request `GET /api/dashboard/settings`:
 
-Middleware receives the Fastay Response object (extends Express.js Response). Middleware may modify response headers, status, and body.
+- `dashboardAuth` runs.
+- No exact match.
 
-### Next Function Control
+To change the order, change the declaration order. Declaring `"/api/dashboard/user/profile"` first makes `profileAuth` run before `dashboardAuth`.
 
-Middleware controls execution flow using the `next()` function:
+## Middleware Context
+
+### Request object
+
+Middleware receives the Fastay `Request`. You may attach properties (for example `request.user = ...`), but Fastay does not type or validate them. Use TypeScript module augmentation if you want type safety:
 
 ```typescript
-export async function exampleMiddleware(
-  request: Request,
-  response: Response,
-  next: Next,
-) {
-  // Continue to next middleware or route handler
-  next();
-
-  // Stop execution and send response
-  // response.status(403).end();
-
-  // Pass error to error-handling middleware
-  // next(new Error('Something went wrong'));
+declare global {
+  namespace Express {
+    interface Request {
+      user?: { id: string; role: string };
+    }
+  }
 }
 ```
 
-**Express Compatibility**: Fastay supports standard Express.js `next()` semantics, including `next('route')` for route skipping.
+### Response object
 
-## Error Handling Middleware
+Middleware receives the Fastay `Response`. You may set headers, status, and send the body directly.
 
-Error-handling middleware must be registered through Express.js configuration:
+### Next function
 
-```typescript
-await createApp({
-  expressOptions: {
-    errorHandler: (error, request, response, next) => {
-      // Handle errors
-      response.status(500).json({ error: "Internal error" });
-    },
-  },
-});
-```
+- `next()` — continue to the next middleware or the route handler.
+- `next(err)` — skip to the error handler.
+- `next("route")` — Express semantics; not commonly needed in Fastay because matching is exact by default.
 
-## Built-in Middleware Examples
-
-### Authentication Middleware
+If you send a response, do not call `next()`:
 
 ```typescript
-import { Request, Response, Next } from "@syntay/fastay";
-
 export async function authMiddleware(
   request: Request,
   response: Response,
   next: Next,
 ) {
   const token = request.headers.authorization?.split(" ")[1];
-
   if (!token) {
-    return response.status(401).json({
-      error: "Authentication required",
-    });
+    return response.status(401).json({ error: "Authentication required" });
   }
-
-  // Verify token and attach user
-  try {
-    const user = await verifyToken(token);
-    request.user = user; // Custom property addition
-    next();
-  } catch (error) {
-    return response.status(401).json({
-      error: "Invalid token",
-    });
-  }
+  next();
 }
 ```
 
-### Request Logging Middleware
+## Error Handling Middleware
+
+Fastay supports a single global error handler via `expressOptions.errorHandler`. It must respond to the request; Fastay does not install a fallback after it.
 
 ```typescript
-export async function requestLogger(
+await createApp({
+  expressOptions: {
+    errorHandler: (error, request, response, next) => {
+      response.status(500).json({ error: error.message });
+    },
+  },
+});
+```
+
+To pass an error from a middleware, call `next(err)`. Fastay's `wrapMiddleware` catches thrown errors and forwards them with `next(err)`, unless the response has already started.
+
+```typescript
+export async function authMiddleware(
   request: Request,
   response: Response,
   next: Next,
 ) {
-  const startTime = Date.now();
+  try {
+    const user = await verifyToken(request.headers.authorization);
+    request.user = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+```
+
+## Built-in Examples
+
+### Authentication
+
+```typescript
+import { Request, Response, Next } from "@syntay/fastay";
+import jwt from "jsonwebtoken";
+
+export async function auth(request: Request, response: Response, next: Next) {
+  const header = request.headers.authorization;
+  if (!header?.startsWith("Bearer ")) {
+    return response.status(401).json({ error: "Authentication required" });
+  }
+
+  try {
+    request.user = jwt.verify(header.slice(7), process.env.JWT_SECRET!);
+    next();
+  } catch {
+    return response.status(401).json({ error: "Invalid token" });
+  }
+}
+```
+
+### Request logger
+
+```typescript
+import { Request, Response, Next } from "@syntay/fastay";
+
+export async function logger(request: Request, response: Response, next: Next) {
+  const startedAt = Date.now();
 
   response.on("finish", () => {
-    const duration = Date.now() - startTime;
-    console.log(`${request.method} ${request.path} - ${duration}ms`);
+    const elapsed = Date.now() - startedAt;
+    console.log(
+      `${request.method} ${request.path} ${response.statusCode} ${elapsed}ms`,
+    );
   });
 
   next();
 }
 ```
 
-## Express.js Compatibility
+### No-op middleware
 
-Fastay middleware is compatible with Express.js middleware. Express middleware can be used through:
+```typescript
+import { Request, Response, Next } from "@syntay/fastay";
 
-1. **Global registration** via `expressOptions.middlewares`
-2. **Direct usage** in Fastay middleware functions
-3. **Error handling** via `expressOptions.errorHandler`
+export async function helloMiddleware(
+  _request: Request,
+  _response: Response,
+  next: Next,
+) {
+  console.log("Hello from middleware!");
+  next();
+}
+```
 
-### Using Express Middleware
+## Express Compatibility
+
+Express middleware works through `expressOptions.middlewares`:
 
 ```typescript
 import cors from "cors";
@@ -253,44 +323,41 @@ await createApp({
 });
 ```
 
-## Type Safety Considerations
+Fastay middleware and Express middleware coexist, but they run at different points in the chain (see Execution Order). Fastay middleware receives the Fastay `Request` and `Response`, which extend the Express ones.
 
-Fastay provides TypeScript definitions for core middleware types. Custom request properties should be declared using TypeScript module augmentation:
+## Development-only validation
 
-```typescript
-// types/express.d.ts
-declare global {
-  namespace Express {
-    interface Request {
-      user?: {
-        id: string;
-        role: string;
-      };
-    }
-  }
-}
-```
+`createMiddleware` validates the source of each middleware in development. If a middleware neither calls `next()` nor returns, Fastay throws a `FastayMiddlewareError` at boot with the formatted source. This check is skipped in production because bundlers minify middleware names, which makes source inspection unreliable.
 
-## API Contract Guarantees
+## Contract guarantees
 
 Fastay guarantees:
 
-1. **Execution Order**: Middleware executes in documented order
-2. **Pattern Matching**: Route patterns follow prefix-based matching rules
-3. **Request/Response Objects**: Standard Express.js interfaces are provided
-4. **Error Propagation**: Errors passed to `next()` reach error handlers
-5. **Express Compatibility**: Standard Express.js middleware patterns work
+1. **Execution order** — as documented above.
+2. **Matching rules** — exact by default, wildcard only with a trailing `*`.
+3. **Declaration order** — middleware in a map runs in key order.
+4. **Error propagation** — `next(err)` and thrown errors reach the error handler, unless the response has started.
+5. **Express compatibility** — Express middleware works through `expressOptions.middlewares`.
 
 Fastay does not guarantee:
 
-1. **Request Property Safety**: Custom properties are not validated
-2. **Middleware Composition**: No built-in composition utilities
-3. **Performance Characteristics**: Execution time not guaranteed
-4. **Error Recovery**: Middleware errors may terminate requests
+1. **Type safety of custom request properties** — use module augmentation.
+2. **Composition utilities** — compose middleware manually if needed.
+3. **Performance characteristics** — no execution-time guarantees.
+4. **Recovery from middleware errors** — errors may terminate the request if no handler responds.
+
+## Migration notes
+
+If you are upgrading from an earlier Fastay version:
+
+- `app.use(route, ...)` prefix matching is gone. `"/api/dashboard"` no longer matches `/api/dashboard/user`. Use `"/api/dashboard/*"` if you want prefix behavior.
+- `"/"` no longer means "all routes". It matches only the root path. Use `"/*"` for all routes.
+- Trailing slashes are normalized. `"/api/users/"` and `"/api/users"` are equivalent.
+- `*` in the middle of a pattern throws at boot.
 
 ## See Also
 
-- [createApp](./create-app.md) - Application configuration
-- [Request Object](./request-object.md) - Request interface details
-- [Response Object](./response-object.md) - Response interface details
-- [Express.js Middleware](https://expressjs.com/en/guide/using-middleware.html) - Underlying middleware system
+- [createApp](./create-app.md)
+- [Request Object](./request-object.md)
+- [Response Object](./response-object.md)
+- [Routing](./routing.md)

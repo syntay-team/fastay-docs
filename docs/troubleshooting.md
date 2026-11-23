@@ -15,7 +15,7 @@ The Fastay server starts successfully (shows listening port), but HTTP requests 
 **Likely Cause**
 
 - The `apiDir` path is incorrect or doesn't exist
-- Route files are not named `route.ts` (or `route.js`)
+- Route files are not named `route.ts` (or `route.js`, `route.mts`, `route.mjs`)
 - The `baseRoute` configuration doesn't match what you're requesting
 
 **How to Resolve**
@@ -38,6 +38,8 @@ The Fastay server starts successfully (shows listening port), but HTTP requests 
 
 3. Confirm route files are named exactly `route.ts` (not `routes.ts`, `index.ts`, etc.)
 
+4. Check the boot log. Fastay logs `API directory: ...`, `Base route: ...`, `Loading Routes`, and `Total routes loaded: N`. If `Total routes loaded` is `0`, the directory was not found or no route files matched.
+
 ## Route Not Being Loaded
 
 **Symptom**
@@ -57,8 +59,11 @@ A specific route file exists but returns 404, while other routes work.
    src/api/users/[id]/route.ts   → GET /api/users/:id
    ```
 
-2. Check for TypeScript/JavaScript errors in the route file
-3. Verify the file exports HTTP methods correctly:
+2. For catch-all routes, use `[...name]` (maps to `*name` in Express). Note that `[[...name]]` (optional catch-all) is not supported natively and is treated as `[...name]`.
+
+3. Check for TypeScript/JavaScript errors in the route file. Fastay logs `Failed to load <file>: <error>` when an import fails.
+
+4. Verify the file exports HTTP methods correctly:
    ```typescript
    // Must export functions named after HTTP methods
    export async function GET(request: Request) {
@@ -76,7 +81,7 @@ Middleware functions are defined but don't run for requests.
 - Middleware not registered in `middleware.ts`
 - Route pattern doesn't match the requested path
 - Middleware file not in `src/middlewares/` directory
-- Middleware doesn't call `next()` or sends a response
+- Middleware doesn't call `next()` or return a value
 
 **How to Resolve**
 
@@ -92,7 +97,11 @@ Middleware functions are defined but don't run for requests.
    });
    ```
 
-2. Verify middleware calls `next()` to continue the chain
+2. Verify middleware calls `next()` or returns a value. In development, Fastay throws a `FastayMiddlewareError` at boot if a middleware does neither.
+
+3. Wildcards are only supported at the end of a route. `"/api/admin/*"` is valid, but `"/api/*/admin"` throws at boot.
+
+4. Remember that in production, the middleware file is loaded from `dist/middlewares/middleware.js` (or `.mjs`/`.cjs`). If you only built routes but not middlewares, the file won't be found.
 
 ## Request Body is Undefined
 
@@ -129,7 +138,17 @@ Middleware functions are defined but don't run for requests.
    });
    ```
 
-3. For FormData/File uploads, use `formData()` method:
+3. If payloads exceed the default limit (10MB), raise it via `expressOptions.jsonOptions`:
+
+   ```typescript
+   await createApp({
+     expressOptions: {
+       jsonOptions: { limit: "50mb" },
+     },
+   });
+   ```
+
+4. For FormData/File uploads, use `formData()` method:
    ```typescript
    const formData = await request.formData();
    const file = formData.get("avatar") as File;
@@ -148,7 +167,7 @@ Browser shows CORS errors when calling your API from a different origin.
 
 **How to Resolve**
 
-1. Configure CORS in your `createApp`:
+1. Configure CORS in your `createApp` (note that `enableCors` is a top-level option, not inside `expressOptions`):
 
    ```typescript
    await createApp({
@@ -160,11 +179,12 @@ Browser shows CORS errors when calling your API from a different origin.
    });
    ```
 
-2. For production, specify allowed origins:
+2. For production, specify allowed origins. When `credentials: true`, the request `Origin` must appear in `cookieOrigins` or no origin is echoed back:
 
    ```typescript
    enableCors: {
      allowAnyOrigin: false,
+     credentials: true,
      cookieOrigins: [
        'https://yourdomain.com',
        'https://app.yourdomain.com'
@@ -293,12 +313,15 @@ File uploads fail or `request.formData()` throws errors.
    ```
 
 3. Check file object is not null:
+
    ```typescript
    const file = formData.get("document") as File;
    if (!file || file.size === 0) {
      return { status: 400, body: { error: "No file uploaded" } };
    }
    ```
+
+4. `formData()` buffers each file in memory. For very large uploads, keep an eye on process memory or stream the request manually.
 
 ## Differences Compared to Express Behavior
 
@@ -361,12 +384,13 @@ Code that works in Express doesn't work in Fastay, or behaves differently.
 - Use return values instead of `res.json()` in simple cases
 - Configure middleware through the middleware system
 - Access request body with `await request.body`
+- Remember that returning `undefined` from a handler produces `204 No Content`, not an empty `200`
 
 ## Common Configuration Issues
 
 ### Port Already in Use
 
-**Symptom**: `Error: listen EADDRINUSE: address already in use :::3000`
+**Symptom**: `Error: listen EADDRINUSE: address already in use :::5000`
 
 **Solution**:
 
@@ -374,8 +398,10 @@ Code that works in Express doesn't work in Fastay, or behaves differently.
 // Change port
 await createApp({ port: 5000 });
 
-// Or find available port automatically
-await createApp({ port: 0 }); // Fastay will choose a port
+// Note: port 0 is still passed to server.listen and the OS picks a port,
+// but Fastay does not expose the chosen port in the return value.
+// Use a fixed port in dev/test, or read server.address() yourself.
+await createApp({ port: 0 });
 ```
 
 ### TypeScript Compilation Errors
@@ -405,6 +431,26 @@ await createApp({ port: 0 }); // Fastay will choose a port
 2. Ensure you're editing files in `src/api/` directory
 3. Check that your development setup monitors the correct directories
 
+### Routes Only Work in Development or Only in Production
+
+**Symptom**: Routes resolve in `npm run dev` but return 404 with `npm start`, or the opposite.
+
+**Likely Cause**: In production, Fastay looks for routes in `dist/api` by default, and for middlewares in `dist/middlewares`. If the build didn't emit those folders, or if the `mode`/`NODE_ENV` doesn't match the layout, the app will boot with zero routes.
+
+**Solution**:
+
+1. Make sure `npm run build` outputs to `dist/` (matches `outDir` in `fastay.config.json`)
+2. If your build outputs to a different folder, pass `apiDir` explicitly:
+
+   ```typescript
+   await createApp({
+     mode: "prod",
+     apiDir: "./build/api",
+   });
+   ```
+
+3. Confirm `mode: "prod"` (or `NODE_ENV=production`) is set when running the compiled server.
+
 ## Getting More Help
 
 If you encounter issues not covered here:
@@ -412,6 +458,7 @@ If you encounter issues not covered here:
 1. **Check Application Logs**
    - Look for error messages in console output
    - Check for stack traces pointing to specific files
+   - In development, the dedicated error handler also logs the file, line, column, and a snippet of the offending code
 
 2. **Verify Configuration**
    - Compare with working examples from Fastay documentation
@@ -426,3 +473,7 @@ If you encounter issues not covered here:
    - Check similar use cases in the documentation
 
 Fastay aims to provide clear error messages when possible. Most issues can be resolved by checking configuration, file structure, and ensuring you're following Fastay's conventions rather than Express patterns.
+
+```
+
+```

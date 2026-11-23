@@ -161,22 +161,17 @@ Total Flexibility – FASTAY – Maximum Productivity
    - Mobile app backends
    - SaaS application APIs
 2. **Quick prototypes and MVPs**
-
-- Hackathon projects
-- Proof-of-concepts
-- Rapid iteration cycles
-
-3.  **Lightweight microservices**
-
-- Single-responsibility services
-- Event-driven architectures
-- Serverless functions
-
-4.  **Projects where development speed is crucial**
-
-- Startup MVPs
-- Internal tools
-- Time-sensitive projects
+   - Hackathon projects
+   - Proof-of-concepts
+   - Rapid iteration cycles
+3. **Lightweight microservices**
+   - Single-responsibility services
+   - Event-driven architectures
+   - Serverless functions
+4. **Projects where development speed is crucial**
+   - Startup MVPs
+   - Internal tools
+   - Time-sensitive projects
 
 ### Technical Philosophy
 
@@ -233,13 +228,15 @@ Fastay avoids "magic" that's hard to understand or debug:
 ✔ **Transparent request handling** - No hidden transformations  
 ✔ **Standard Express patterns** - No proprietary concepts to learn
 
+In development, Fastay also validates middleware at load time. If a middleware neither calls `next()` nor returns a value, boot fails with a `FastayMiddlewareError` that points at the offending middleware source. This trades a small amount of "magic detection" for a much clearer failure mode than a silently stalled request.
+
 ### Batteries Included, But Swappable
 
 Fastay comes with everything you need for production APIs:
 
 - Security headers
-- CORS configuration
-- Error handling
+- CORS configuration (built-in via `enableCors`)
+- Error handling (default JSON handler plus optional custom handler)
 - Performance optimizations
 
 But everything is optional and replaceable. Use our defaults, or bring your own solutions.
@@ -322,7 +319,7 @@ Fastay is more than a framework - it's a statement about how backend development
 - Simplicity over complexity
 - Developer experience over framework features
 - Practical solutions over theoretical perfection
-  / The TypeScript ecosystem and its continued growth
+- The TypeScript ecosystem and its continued growth
 
 Whether you're building a quick prototype or a production system, Fastay provides the tools and philosophy to help you build better software, faster.
 
