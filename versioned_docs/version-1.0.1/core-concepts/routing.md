@@ -44,7 +44,7 @@ export async function POST(request: Request) {
 - `src/api/hello/route.ts` maps to `/api/hello`.
 - Each exported function handles one HTTP method.
 - `request.body` is a Promise; always `await` it.
-- The return value is serialized by the wrapper (see [Response Object](./response-object.md)).
+- The return value is serialized by the wrapper (see [Response Object](../api-reference/response-object.md)).
 
 `import { Request }` works at runtime because Fastay exports a value stub. `import type { Request }` is also accepted and preferred in TypeScript.
 
@@ -295,7 +295,7 @@ For multiple files with the same field name, use `formData.getAll("files")`.
 
 ## Response handling
 
-The wrapper in `router.ts` turns the return value into an HTTP response. See [Response Object](./response-object.md) for the full contract.
+The wrapper in `router.ts` turns the return value into an HTTP response. See [Response Object](../api-reference/response-object.md) for the full contract.
 
 ```typescript
 // JSON (default)
@@ -489,7 +489,7 @@ export function failure(code: string, message: string, details?: any) {
 
 ### Validate input
 
-Fastay does not validate bodies or queries. Use Zod, Valibot, or Yup inside the handler, or write a Fastay middleware that runs only on the relevant method (see [Middleware API](./middleware-api.md)).
+Fastay does not validate bodies or queries. Use Zod, Valibot, or Yup inside the handler, or write a Fastay middleware that runs only on the relevant method (see [Middleware API](../api-reference/middleware-api.md)).
 
 ```typescript
 import { z } from "zod";
@@ -562,7 +562,7 @@ The `fastay build` CLI rewrites `apiDir: "./src/X"` to `apiDir: "./dist/X"` in t
 
 ## See Also
 
-- [Middleware](./middleware-api.md)
-- [Request Object](./request-object.md)
-- [Response Object](./response-object.md)
-- [createApp](./create-app.md)
+- [Middleware](../api-reference/middleware-api.md)
+- [Request Object](../api-reference/request-object.md)
+- [Response Object](../api-reference/response-object.md)
+- [createApp](../api-reference/create-app.md)

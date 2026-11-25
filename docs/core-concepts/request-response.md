@@ -724,6 +724,6 @@ If the cookie is missing in the browser:
 
 ### `request.user` is undefined
 
-Fastay does not populate `request.user`. Set it in a middleware that runs before the handler. See [Middleware API](./middleware-api.md).
+Fastay does not populate `request.user`. Set it in a middleware that runs before the handler. See [Middleware API](../api-reference/middleware-api.md).
 
 > If a request reaches a route handler, all registered middlewares have already completed successfully.

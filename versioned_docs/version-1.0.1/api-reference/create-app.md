@@ -328,4 +328,4 @@ const wss = new WebSocket.Server({ server });
 - [Middleware API](./middleware-api.md)
 - [Request Object](./request-object.md)
 - [Response Object](./response-object.md)
-- [Routing](./routing.md)
+- [Routing](../core-concepts/routing.md)

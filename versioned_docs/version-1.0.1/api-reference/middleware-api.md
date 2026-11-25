@@ -360,4 +360,4 @@ If you are upgrading from an earlier Fastay version:
 - [createApp](./create-app.md)
 - [Request Object](./request-object.md)
 - [Response Object](./response-object.md)
-- [Routing](./routing.md)
+- [Routing](../core-concepts/routing.md)

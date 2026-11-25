@@ -637,5 +637,5 @@ Fastay Request includes properties and methods from Node.js's `http.IncomingMess
 
 - [Response Object](./response-object.md)
 - [Middleware API](./middleware-api.md)
-- [Routing](./routing.md)
+- [Routing](../core-concepts/routing.md)
 - [Express.js Request Documentation](https://expressjs.com/en/api.html#req)
