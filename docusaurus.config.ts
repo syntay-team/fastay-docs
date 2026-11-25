@@ -31,12 +31,29 @@ const config: Config = {
           showLastUpdateTime: true,
           showLastUpdateAuthor: true,
           lastVersion: "current",
-          versions: {
-            current: {
-              label: "v1 (current)",
-            },
-          },
-        },
+        versions: {
+  current: {
+    label: "v1 (current)",      
+    path: "next",              
+    banner: "none",           
+    badge: true,             
+    className: "docs-version-current",
+    noIndex: false,               
+  },
+  "1.0.1": {
+    label: "1.0.1",
+    path: "1.0.1",
+    banner: "none",
+    badge: false,
+    noIndex: false,
+  },
+  "1.0.0": {
+    label: "1.0.0",
+    path: "1.0.0",
+  
+    noIndex: true,               
+  },
+},      },
         blog: {
           showReadingTime: true,
           editUrl: "https://github.com/syntay-team/fastay-docs/blob/main/blog/",

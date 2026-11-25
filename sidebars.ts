@@ -67,6 +67,7 @@ module.exports = {
     },
 
     "troubleshooting",
+    "changelog"
   ],
 
   apiSidebar: [
