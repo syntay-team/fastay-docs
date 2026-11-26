@@ -5,9 +5,7 @@ All notable changes to Fastay are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-## [1.0.1] - 2026-01-24
+## [1.0.3] - 2026-11-26
 
 ### Breaking Changes
 
@@ -16,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `const { app, server } = await createApp(...)`. This affects tests,
   mounting into an existing Express app, and anything that called
   `app.listen` on the return value.
+
+- **`request.body` is now strictly typed as `Promise<any>`.** You must
+  use `await request.body` to access the payload. Code that previously
+  accessed it synchronously will no longer type-check.
+
+- **`request.params` and `request.query` are now strongly typed.**
+  `params` is `Record<string, string>` and `query` is
+  `Record<string, string | string[] | undefined>`. Code relying on them
+  being `any` may need type adjustments.
 
 - **`mode: "test"` no longer calls `server.listen`.** In `"test"` mode,
   `createApp` resolves immediately with the Express app ready for
@@ -31,8 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Health check moved under `baseRoute`.** The built-in health check
   now lives at `${baseRoute}/health` (default `/api/health`) instead
-  of a fixed `/health`. Load balancer and probe configurations that
-  point to `/health` must be updated. A project route at
+  of a fixed `/_health`. Load balancer and probe configurations that
+  point to the old path must be updated. A project route at
   `src/api/health/route.ts` is shadowed by the built-in handler; use a
   different path (for example, `/api/status`) for a richer payload.
 
@@ -66,13 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   double-send errors. Handlers that write to `res` and also return a
   value now have the return ignored instead of throwing.
 
-- **Prisma 8 compatibility.** The generated client import is no longer
-  `@prisma/client` when `generator client` defines `output`. Import
-  from the `output` path instead (for example,
-  `../generated/prisma/client`). Connection pooling moved out of the
-  `datasources` block and into the driver adapter
-  (`@prisma/adapter-pg`, `@prisma/adapter-better-sqlite3`, and so on).
-
 ### Added
 
 - Built-in health check at `${baseRoute}/health` returning `{"ok":true}`.
@@ -97,10 +97,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `expressOptions.errorHandler` accepts a custom global error handler.
   Without it, Fastay uses a default JSON handler that includes a
   `detail` field in development.
+- `expressOptions.static` now accepts either a single folder config or
+  an array of folder configs.
 
 ### Changed
 
-- `port` default is now `5000` (previously matched Express's `3000`).
+- `port` default is now `5000`.
 - `apiDir` default depends on mode: `dist/api` in production,
   `src/api` otherwise.
 - Auto-loaded middlewares are read from `dist/middlewares` in production
@@ -135,6 +137,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in some setups.
 - `*` in the middle of a middleware route is rejected at boot with a
   clear error instead of being silently ignored.
+- Removed the stale `error-hanler2.js` file from the build output.
+
+### Documentation Updates
+
+While not part of the Fastay core, the official documentation was
+updated to reflect the new version and to cover modern ecosystem tools:
+
+- Updated Prisma integration guides for Prisma 8 (driver adapters,
+  generated client output paths).
+- Added a comprehensive changelog and clarified breaking changes.
+- Updated code samples to reflect the new `{ app, server }` return
+  signature and middleware matching rules.
 
 ## [1.0.0] - 2025-12-25
 
