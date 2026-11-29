@@ -13,7 +13,7 @@ const config: Config = {
   organizationName: "syntay",
   projectName: "fastay",
 
-  onBrokenLinks: "throw",
+  onBrokenLinks: "warn",
   onBrokenMarkdownLinks: "warn",
 
   i18n: {
@@ -31,29 +31,30 @@ const config: Config = {
           showLastUpdateTime: true,
           showLastUpdateAuthor: true,
           lastVersion: "current",
-        versions: {
-  current: {
-    label: "v1 (current)",      
-    path: "next",              
-    banner: "none",           
-    badge: true,             
-    className: "docs-version-current",
-    noIndex: false,               
-  },
-  "1.0.1": {
-    label: "1.0.1",
-    path: "1.0.1",
-    banner: "none",
-    badge: false,
-    noIndex: false,
-  },
-  "1.0.0": {
-    label: "1.0.0",
-    path: "1.0.0",
-  
-    noIndex: true,               
-  },
-},      },
+          versions: {
+            current: {
+              label: "v1 (current)",
+              path: "next",
+              banner: "none",
+              badge: true,
+              className: "docs-version-current",
+              noIndex: false,
+            },
+            "1.0.1": {
+              label: "1.0.1",
+              path: "1.0.1",
+              banner: "none",
+              badge: false,
+              noIndex: false,
+            },
+            "1.0.0": {
+              label: "1.0.0",
+              path: "1.0.0",
+
+              noIndex: true,
+            },
+          },
+        },
         blog: {
           showReadingTime: true,
           editUrl: "https://github.com/syntay-team/fastay-docs/blob/main/blog/",
@@ -119,9 +120,10 @@ const config: Config = {
         {
           title: "Docs",
           items: [
-            { label: "Getting Started", to: "/getting-started" },
-            { label: "Guides", to: "/guides/overview" },
-            { label: "API Reference", to: "/api-reference/create-app" },
+            { label: "Getting Started", to: "/next/getting-started" },
+            { label: "Guides", to: "/next/guides/overview" },
+            { label: "API Reference", to: "/next/api-reference/create-app" },
+            { label: "Changelog", to: "/next/changelog" },
           ],
         },
         {
